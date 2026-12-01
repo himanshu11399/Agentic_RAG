@@ -1,32 +1,44 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bookmark,
+  CheckCircle2,
   ChevronLeft,
   History,
   Menu,
+  Moon,
   Plus,
   Printer,
   Share2,
   Sparkles,
   Sun,
-  Square,
+  GitFork,
 } from "lucide-react";
 
-import { useAuth, useUser, UserButton } from "@clerk/react";
-import AuthScreen from "./components/AuthScreen";
-
-import ChatMessage from "./components/ChatMessage";
-import type { Message } from "./components/ChatMessage.types";
-import ChatInput from "./components/ChatInput";
-import Sidebar from "./components/Sidebar";
 import {
+  addYouTubeSource,
   createConversation as createServerConversation,
   deleteConversation,
   getConversationMessages,
   listConversations,
+  listConversationSources,
+  processYouTubeSource,
   renameConversation,
   sendMessage,
+  uploadPdfSource,
+  downloadFile,
 } from "./services/chatApi";
+import type { ConversationSource } from "./services/chatApi";
+
+import { useAuth, useUser, UserButton } from "@clerk/react";
+import AuthScreen from "./components/AuthScreen";
+import ProjectDesignPage from "./components/project-design/ProjectDesignPage";
+
+import ChatMessage from "./components/ChatMessage";
+import type { Message } from "./components/ChatMessage.types";
+import ChatInput from "./components/ChatInput";
+import ThinkingIndicator from "./components/ThinkingIndicator";
+import ShareModal from "./components/ShareModal";
+import Sidebar from "./components/Sidebar";
 import type { Conversation } from "./types/conversation";
 import "./App.css";
 
@@ -57,6 +69,9 @@ export default function App() {
   const { isLoaded, isSignedIn, getToken, userId } = useAuth();
   const { user } = useUser();
 
+  const [sources, setSources] = useState<ConversationSource[]>([]);
+  const [isLoadingSources, setIsLoadingSources] = useState(false);
+
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [isConversationsLoaded, setIsConversationsLoaded] = useState(false);
 
@@ -65,13 +80,234 @@ export default function App() {
   >(null);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingConversationId, setLoadingConversationId] = useState<
+    string | null
+  >(null);
   const [error, setError] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(
-    () =>
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia("(min-width: 768px)")?.matches ?? false
-        : false,
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? (window.matchMedia("(min-width: 768px)")?.matches ?? false)
+      : false,
   );
+
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("chatbot_theme");
+      if (saved === "dark" || saved === "light") return saved;
+    }
+    return "light";
+  });
+
+  const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = localStorage.getItem("chatbot_bookmarked_ids");
+        return saved ? JSON.parse(saved) : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+
+  const [currentView, setCurrentView] = useState<"chat" | "project-design">(() => {
+    if (typeof window !== "undefined") {
+      if (
+        window.location.pathname === "/project-design" ||
+        window.location.hash === "#project-design"
+      ) {
+        return "project-design";
+      }
+    }
+    return "chat";
+  });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (
+        window.location.pathname === "/project-design" ||
+        window.location.hash === "#project-design"
+      ) {
+        setCurrentView("project-design");
+      } else {
+        setCurrentView("chat");
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const navigateTo = (view: "chat" | "project-design") => {
+    setCurrentView(view);
+    if (typeof window !== "undefined") {
+      if (view === "project-design") {
+        window.history.pushState(null, "", "/project-design");
+      } else {
+        window.history.pushState(null, "", "/");
+      }
+    }
+  };
+
+  const [toast, setToast] = useState<{
+    message: string;
+    type?: "success" | "info" | "error";
+  } | null>(null);
+
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const toastTimeoutRef = useRef<number | null>(null);
+
+  function showToast(
+    message: string,
+    type: "success" | "info" | "error" = "success",
+  ) {
+    if (toastTimeoutRef.current) {
+      window.clearTimeout(toastTimeoutRef.current);
+    }
+    setToast({ message, type });
+    toastTimeoutRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 2800);
+  }
+
+  function toggleTheme() {
+    const nextTheme = theme === "light" ? "dark" : "light";
+    setTheme(nextTheme);
+    try {
+      localStorage.setItem("chatbot_theme", nextTheme);
+    } catch {
+      // ignore
+    }
+    showToast(`Switched to ${nextTheme} mode`, "info");
+  }
+
+  function handleToggleBookmark() {
+    if (!activeConversation) {
+      showToast("Start a conversation to bookmark it", "info");
+      return;
+    }
+
+    const convId = activeConversation.id;
+    const isBookmarked = bookmarkedIds.includes(convId);
+    const updated = isBookmarked
+      ? bookmarkedIds.filter((id) => id !== convId)
+      : [...bookmarkedIds, convId];
+
+    setBookmarkedIds(updated);
+    try {
+      localStorage.setItem("chatbot_bookmarked_ids", JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+
+    showToast(
+      isBookmarked ? "Bookmark removed" : "Conversation bookmarked!",
+      "success",
+    );
+  }
+
+  function handlePrint() {
+    if (!activeConversation || activeConversation.messages.length === 0) {
+      showToast("No conversation messages to print yet.", "info");
+      return;
+    }
+    window.print();
+  }
+
+  function handleOpenShare() {
+    if (!activeConversation || activeConversation.messages.length === 0) {
+      showToast("Start a conversation first to share it.", "info");
+      return;
+    }
+    setShareModalOpen(true);
+  }
+
+  async function handleCopyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      showToast("Conversation link copied to clipboard!");
+    } catch {
+      showToast("Failed to copy link.", "error");
+    }
+  }
+
+  async function handleCopyTranscript() {
+    if (!activeConversation) return;
+
+    const transcript = activeConversation.messages
+      .map(
+        (m) =>
+          `**${m.role === "user" ? "User" : "ChatGPT"}**:\n${m.content}\n`,
+      )
+      .join("\n---\n\n");
+
+    try {
+      await navigator.clipboard.writeText(transcript);
+      showToast("Transcript copied as Markdown!");
+    } catch {
+      showToast("Failed to copy transcript.", "error");
+    }
+  }
+
+  function handleExportMarkdown() {
+    if (!activeConversation) return;
+
+    const transcript =
+      `# ${activeConversation.title}\n\n*Created on ${new Date(
+        activeConversation.createdAt,
+      ).toLocaleString()}*\n\n---\n\n` +
+      activeConversation.messages
+        .map(
+          (m) =>
+            `### ${m.role === "user" ? "User" : "ChatGPT"}\n\n${m.content}\n`,
+        )
+        .join("\n---\n\n");
+
+    const blob = new Blob([transcript], {
+      type: "text/markdown;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeConversation.title.replace(/[^a-zA-Z0-9_-]/g, "_")}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast("Downloaded conversation as .md");
+  }
+
+  async function handleEditUserMessage(messageId: string, newContent: string) {
+    if (!activeConversationId || isLoading) return;
+
+    const conversation = conversations.find(
+      (item) => item.id === activeConversationId,
+    );
+    if (!conversation) return;
+
+    const messageIndex = conversation.messages.findIndex(
+      (m) => m.id === messageId,
+    );
+    if (messageIndex === -1) return;
+
+    const updatedMessages = conversation.messages.slice(0, messageIndex + 1);
+    updatedMessages[messageIndex] = {
+      ...updatedMessages[messageIndex],
+      content: newContent,
+      timestamp: Date.now(),
+    };
+
+    setConversations((previous) =>
+      previous.map((item) =>
+        item.id === activeConversationId
+          ? { ...item, messages: updatedMessages, updatedAt: Date.now() }
+          : item,
+      ),
+    );
+
+    const history = updatedMessages.slice(0, messageIndex).slice(-20);
+    await requestReply(activeConversationId, newContent, history);
+  }
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef<AbortController | null>(null);
@@ -88,6 +324,7 @@ export default function App() {
     setConversations([]);
     setActiveConversationId(null);
     setIsLoading(false);
+    setLoadingConversationId(null);
     setError("");
     setIsConversationsLoaded(false);
     loadedMessagesRef.current.clear();
@@ -157,10 +394,55 @@ export default function App() {
     ) ?? null;
 
   const messages: Message[] = activeConversation?.messages ?? [];
+  const isCurrentConversationLoading =
+    isLoading && loadingConversationId === activeConversationId;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
+
+  useEffect(() => {
+    const conversationId = activeConversation?.backendId;
+
+    if (!conversationId || !isSignedIn) {
+      setSources([]);
+      setIsLoadingSources(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadSources() {
+      setIsLoadingSources(true);
+
+      try {
+        const result = await listConversationSources(conversationId!, getToken);
+
+        if (!cancelled) {
+          setSources(Array.isArray(result) ? result : []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSources([]);
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load conversation sources.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingSources(false);
+        }
+      }
+    }
+
+    void loadSources();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversation?.backendId, isSignedIn, getToken]);
 
   async function loadConversationMessages(
     conversationId: string,
@@ -220,6 +502,7 @@ export default function App() {
       controller.abort();
     }, REQUEST_TIMEOUT_MS);
 
+    setLoadingConversationId(conversationId);
     setIsLoading(true);
     setError("");
 
@@ -262,6 +545,23 @@ export default function App() {
           };
         }),
       );
+
+      if (data.download_url) {
+        try {
+          await downloadFile(
+            data.download_url,
+            data.download_filename || "youtube_notes.pdf",
+            getToken,
+          );
+          showToast("YouTube notes PDF downloaded successfully!", "success");
+        } catch (downloadErr) {
+          console.error("Auto-download failed:", downloadErr);
+          showToast(
+            "Notes ready! Click the download link in chat if download didn't start.",
+            "info",
+          );
+        }
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         setError("The request timed out or was cancelled. Please try again.");
@@ -276,6 +576,7 @@ export default function App() {
       window.clearTimeout(timeoutId);
       requestRef.current = null;
       setIsLoading(false);
+      setLoadingConversationId(null);
     }
   }
 
@@ -285,6 +586,7 @@ export default function App() {
 
     setError("");
     setIsLoading(false);
+    setLoadingConversationId(null);
 
     try {
       const saved = await createServerConversation("New Chat", getToken);
@@ -391,6 +693,103 @@ export default function App() {
     requestRef.current?.abort();
     requestRef.current = null;
     setIsLoading(false);
+    setLoadingConversationId(null);
+  }
+  async function handleAddYouTubeUrl(url: string) {
+    const conversationId = activeConversation?.backendId;
+
+    if (!conversationId) {
+      throw new Error(
+        "Create or select a saved conversation before adding a source.",
+      );
+    }
+
+    // Register the source first.
+    const source = await addYouTubeSource(conversationId, url, getToken);
+
+    setSources((previous) => [
+      source,
+      ...previous.filter((item) => item.id !== source.id),
+    ]);
+
+    try {
+      // Trigger transcript extraction and indexing.
+      await processYouTubeSource(conversationId, source.id, getToken);
+
+      // Fetch the authoritative status from the backend.
+      const updatedSources = await listConversationSources(
+        conversationId,
+        getToken,
+      );
+
+      if (activeConversation?.backendId === conversationId) {
+        setSources(updatedSources);
+      }
+    } catch (error) {
+      // Registration may have succeeded even when processing failed.
+      // Keep the registered source visible and refresh its actual status.
+      try {
+        const updatedSources = await listConversationSources(
+          conversationId,
+          getToken,
+        );
+
+        if (activeConversation?.backendId === conversationId) {
+          setSources(updatedSources);
+        }
+      } catch {
+        // Preserve the source already shown in the UI.
+      }
+
+      throw new Error(
+        error instanceof Error
+          ? `YouTube source was registered, but processing failed: ${error.message}`
+          : "YouTube source was registered, but processing failed.",
+      );
+    }
+  }
+
+  async function handleUploadPdf(file: File) {
+    const conversationId = activeConversation?.backendId;
+
+    if (!conversationId) {
+      throw new Error(
+        "Create or select a saved conversation before uploading a PDF.",
+      );
+    }
+
+    try {
+      await uploadPdfSource(conversationId, file, getToken);
+      const updatedSources = await listConversationSources(
+        conversationId,
+        getToken,
+      );
+
+      if (activeConversation?.backendId === conversationId) {
+        setSources(updatedSources);
+      }
+    } catch (error) {
+      // Refresh the source list in case registration succeeded
+      // but processing failed.
+      try {
+        const updatedSources = await listConversationSources(
+          conversationId,
+          getToken,
+        );
+
+        if (activeConversation?.backendId === conversationId) {
+          setSources(updatedSources);
+        }
+      } catch {
+        // Keep the current source list if refresh fails.
+      }
+
+      throw new Error(
+        error instanceof Error
+          ? error.message
+          : "PDF upload or processing failed.",
+      );
+    }
   }
 
   async function retryLastMessage() {
@@ -437,8 +836,13 @@ export default function App() {
     return <AuthScreen />;
   }
 
+  if (currentView === "project-design") {
+    return <ProjectDesignPage onBackToChat={() => navigateTo("chat")} />;
+  }
+
   const displayName = user?.fullName || "S J A Siam";
-  const displayEmail = user?.primaryEmailAddress?.emailAddress || "sja.siam@skiff.com";
+  const displayEmail =
+    user?.primaryEmailAddress?.emailAddress || "sja.siam@skiff.com";
   const avatarUrl = user?.imageUrl || "/avatar.jpg";
 
   return (
@@ -456,6 +860,9 @@ export default function App() {
             userName={displayName}
             userEmail={displayEmail}
             userAvatar={avatarUrl}
+            bookmarkedIds={bookmarkedIds}
+            currentView={currentView}
+            onNavigate={navigateTo}
             onSelectConversation={(id) => {
               requestRef.current?.abort();
               requestRef.current = null;
@@ -463,6 +870,7 @@ export default function App() {
               setActiveConversationId(id);
               setError("");
               setIsLoading(false);
+              setLoadingConversationId(null);
 
               void loadConversationMessages(id);
 
@@ -569,8 +977,8 @@ export default function App() {
         </>
       )}
 
-      {/* Main White Chat Canvas Card */}
-      <main className="chat-card-container">
+      {/* Main Chat Canvas Card */}
+      <main className={`chat-card-container ${theme === "dark" ? "dark" : ""}`}>
         {/* Top Bar */}
         <header className="chat-card-topbar">
           <div className="topbar-left-group">
@@ -595,7 +1003,8 @@ export default function App() {
             <button
               type="button"
               className="topbar-icon-btn history-btn"
-              aria-label="History"
+              onClick={() => setSidebarOpen((open) => !open)}
+              aria-label="Toggle chat history"
               title="Chat History"
             >
               <History size={16} />
@@ -604,28 +1013,68 @@ export default function App() {
 
           <div className="topbar-right-group">
             {/* Theme Toggle Switch */}
-            <div className="theme-toggle-wrap" title="Theme">
-              <Sun size={16} className="sun-icon" />
-              <div className="toggle-track-pill">
-                <div className="toggle-knob" />
+            <button
+              type="button"
+              className={`theme-toggle-wrap ${theme === "dark" ? "dark" : ""}`}
+              onClick={toggleTheme}
+              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+              title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+            >
+              {theme === "dark" ? (
+                <Moon size={15} className="theme-icon moon-icon" />
+              ) : (
+                <Sun size={16} className="theme-icon sun-icon" />
+              )}
+              <div
+                className={`toggle-track-pill ${
+                  theme === "dark" ? "active" : ""
+                }`}
+              >
+                <div
+                  className={`toggle-knob ${theme === "dark" ? "active" : ""}`}
+                />
               </div>
-            </div>
+            </button>
 
             {/* Action Buttons */}
             <button
               type="button"
-              className="topbar-action-square"
-              aria-label="Bookmarks"
-              title="Bookmarks"
+              className={`topbar-action-square ${
+                activeConversationId && bookmarkedIds.includes(activeConversationId)
+                  ? "active"
+                  : ""
+              }`}
+              onClick={handleToggleBookmark}
+              aria-label={
+                activeConversationId &&
+                bookmarkedIds.includes(activeConversationId)
+                  ? "Remove bookmark"
+                  : "Bookmark conversation"
+              }
+              title={
+                activeConversationId &&
+                bookmarkedIds.includes(activeConversationId)
+                  ? "Remove bookmark"
+                  : "Bookmark conversation"
+              }
             >
-              <Bookmark size={15} />
+              <Bookmark
+                size={15}
+                fill={
+                  activeConversationId &&
+                  bookmarkedIds.includes(activeConversationId)
+                    ? "currentColor"
+                    : "none"
+                }
+              />
             </button>
 
             <button
               type="button"
               className="topbar-action-square"
-              aria-label="Print"
-              title="Print"
+              onClick={handlePrint}
+              aria-label="Print conversation"
+              title="Print conversation"
             >
               <Printer size={15} />
             </button>
@@ -633,10 +1082,23 @@ export default function App() {
             <button
               type="button"
               className="topbar-action-square"
-              aria-label="Share"
-              title="Share"
+              onClick={handleOpenShare}
+              aria-label="Share conversation"
+              title="Share conversation"
             >
               <Share2 size={15} />
+            </button>
+
+            {/* Project Design Architecture View */}
+            <button
+              type="button"
+              className="architecture-topbar-pill"
+              onClick={() => navigateTo("project-design")}
+              aria-label="View Project Design & Architecture"
+              title="View Project Design & Architecture"
+            >
+              <GitFork size={14} className="text-cyan" />
+              <span>Architecture</span>
             </button>
 
             {/* Clerk User Button */}
@@ -647,13 +1109,25 @@ export default function App() {
         </header>
 
         {/* Floating Right Collapse Chevron Tab */}
-        <div className="right-collapse-tab" aria-hidden="true">
-          <ChevronLeft size={14} />
-        </div>
+        <button
+          type="button"
+          className="right-collapse-tab"
+          onClick={() => setSidebarOpen((open) => !open)}
+          aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+          title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+        >
+          <ChevronLeft
+            size={14}
+            style={{
+              transform: sidebarOpen ? "rotate(0deg)" : "rotate(180deg)",
+              transition: "transform 0.2s ease",
+            }}
+          />
+        </button>
 
         {/* Conversation Message Stream */}
         <section className="chat-canvas-stream" aria-live="polite">
-          {messages.length === 0 ? (
+          {messages.length === 0 && !isCurrentConversationLoading ? (
             <div className="welcome-chatgpt">
               <div className="welcome-chatgpt-badge">
                 <Sparkles size={24} />
@@ -692,27 +1166,18 @@ export default function App() {
                       ? () => void retryLastMessage()
                       : undefined
                   }
+                  onEdit={
+                    message.role === "user"
+                      ? (newContent) =>
+                          void handleEditUserMessage(message.id, newContent)
+                      : undefined
+                  }
                 />
               ))}
-            </div>
-          )}
 
-          {isLoading && (
-            <div className="loading-chat-indicator" role="status">
-              <span className="typing-dot" />
-              <span className="typing-dot" />
-              <span className="typing-dot" />
-              <span>Thinking...</span>
-
-              <button
-                type="button"
-                className="stop-gen-btn"
-                onClick={stopGenerating}
-                aria-label="Stop generating"
-              >
-                <Square size={12} />
-                <span>Stop</span>
-              </button>
+              {isCurrentConversationLoading && (
+                <ThinkingIndicator onStop={stopGenerating} />
+              )}
             </div>
           )}
 
@@ -727,18 +1192,64 @@ export default function App() {
         </section>
 
         {!isConversationsLoaded && (
-          <p role="status" className="sr-only">Loading your conversations...</p>
+          <p role="status" className="sr-only">
+            Loading your conversations...
+          </p>
         )}
 
         {/* Bottom Composer */}
         <footer className="chat-canvas-footer">
           <div className="composer-container">
+            {((sources?.length ?? 0) > 0 || isLoadingSources) && (
+              <div className="composer-sources-bar">
+                {isLoadingSources && (
+                  <span className="source-loading-pill">
+                    Loading sources...
+                  </span>
+                )}
+                {sources.map((src) => (
+                  <span
+                    key={src.id}
+                    className={`source-pill ${src.status}`}
+                    title={src.source_url ?? undefined}
+                  >
+                    <span className="source-dot" />
+                    <span className="source-title">{src.title}</span>
+                    <span className="source-status-badge">{src.status}</span>
+                  </span>
+                ))}
+              </div>
+            )}
             <ChatInput
               onSend={(message) => void handleSend(message)}
               isLoading={isLoading}
+              canAttachSources={Boolean(activeConversation?.backendId)}
+              onAddYouTubeUrl={handleAddYouTubeUrl}
+              onUploadPdf={handleUploadPdf}
             />
           </div>
         </footer>
+
+        {/* Toast Notification */}
+        {toast && (
+          <div
+            className={`toast-notification ${toast.type || "info"}`}
+            role="status"
+          >
+            <CheckCircle2 size={15} className="toast-icon" />
+            <span>{toast.message}</span>
+          </div>
+        )}
+
+        {/* Share Modal */}
+        <ShareModal
+          isOpen={shareModalOpen}
+          onClose={() => setShareModalOpen(false)}
+          conversation={activeConversation}
+          onCopyLink={handleCopyLink}
+          onCopyTranscript={handleCopyTranscript}
+          onExportMarkdown={handleExportMarkdown}
+        />
       </main>
     </div>
   );

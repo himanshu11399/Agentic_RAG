@@ -20,7 +20,8 @@ body {
   min-width: 320px;
   min-height: 100vh;
   background: #121316;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 button, textarea, input {

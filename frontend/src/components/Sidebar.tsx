@@ -5,12 +5,15 @@ import {
   Search,
   Store,
   BookmarkCheck,
+  Bookmark,
   Settings,
   Trash2,
   Pencil,
   Check,
   X,
   PanelLeftClose,
+  Plus,
+  GitFork,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -28,6 +31,9 @@ interface SidebarProps {
   userName?: string;
   userEmail?: string;
   userAvatar?: string;
+  bookmarkedIds?: string[];
+  currentView?: "chat" | "project-design";
+  onNavigate?: (view: "chat" | "project-design") => void;
 }
 
 export default function Sidebar({
@@ -41,6 +47,9 @@ export default function Sidebar({
   userName = "S J A Siam",
   userEmail = "sja.siam@skiff.com",
   userAvatar = "/avatar.jpg",
+  bookmarkedIds = [],
+  currentView = "chat",
+  onNavigate,
 }: SidebarProps) {
   const [activeTab, setActiveTab] = useState<"chats" | "search" | "marketplace" | "saved" | "settings">("chats");
   const [searchQuery, setSearchQuery] = useState("");
@@ -65,11 +74,16 @@ export default function Sidebar({
     cancelEditing();
   }
 
+  const baseConversations =
+    activeTab === "saved"
+      ? conversations.filter((c) => bookmarkedIds.includes(c.id))
+      : conversations;
+
   const filteredConversations = searchQuery.trim()
-    ? conversations.filter((c) =>
+    ? baseConversations.filter((c) =>
         c.title.toLowerCase().includes(searchQuery.toLowerCase()),
       )
-    : conversations;
+    : baseConversations;
 
   return (
     <aside className="sidebar-dark">
@@ -82,6 +96,16 @@ export default function Sidebar({
           <span className="brand-text">ChatGTP 3.5</span>
           <ChevronDown size={16} className="brand-chevron" />
         </div>
+
+        <button
+          type="button"
+          className="sidebar-close-mobile"
+          onClick={onNewChat}
+          aria-label="New chat"
+          title="New chat"
+        >
+          <Plus size={18} />
+        </button>
 
         <button
           className="sidebar-close-mobile"
@@ -149,6 +173,23 @@ export default function Sidebar({
           </div>
           <span className="nav-label">Settings</span>
         </button>
+
+        <button
+          type="button"
+          className={`sidebar-nav-item ${currentView === "project-design" ? "active-pill" : ""}`}
+          onClick={() => {
+            onNavigate?.("project-design");
+            if (window.matchMedia("(max-width: 767px)").matches) {
+              onClose();
+            }
+          }}
+        >
+          <div className="nav-icon-wrap indigo-icon">
+            <GitFork size={17} />
+          </div>
+          <span className="nav-label">Project Design</span>
+          <span className="nav-badge architecture-badge">Architecture</span>
+        </button>
       </nav>
 
       {/* Search Input when Search Tab is Active */}
@@ -168,14 +209,18 @@ export default function Sidebar({
       {/* Conversations History List */}
       <div className="sidebar-history-container">
         <div className="history-section-title">
-          <span>RECENT CHATS</span>
+          <span>{activeTab === "saved" ? "SAVED BOOKMARKS" : "RECENT CHATS"}</span>
           <span className="chat-count">{filteredConversations.length}</span>
         </div>
 
         <div className="conversation-history-list">
           {filteredConversations.length === 0 ? (
             <p className="empty-history-text">
-              {searchQuery ? "No matching chats." : "No chats yet."}
+              {searchQuery
+                ? "No matching chats."
+                : activeTab === "saved"
+                ? "No saved bookmarks yet."
+                : "No chats yet."}
             </p>
           ) : (
             filteredConversations.map((conversation) => (
@@ -229,6 +274,13 @@ export default function Sidebar({
                       <span className="history-title-text">
                         {conversation.title}
                       </span>
+                      {bookmarkedIds.includes(conversation.id) && (
+                        <Bookmark
+                          size={12}
+                          className="history-bookmark-badge"
+                          fill="currentColor"
+                        />
+                      )}
                     </button>
 
                     <div className="history-item-actions">

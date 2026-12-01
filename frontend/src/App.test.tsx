@@ -9,6 +9,7 @@ import {
   createConversation,
   renameConversation,
   deleteConversation,
+  listConversationSources,
 } from "./services/chatApi";
 
 import App from "./App";
@@ -20,6 +21,9 @@ vi.mock("./services/chatApi", () => ({
   createConversation: vi.fn(),
   renameConversation: vi.fn(),
   deleteConversation: vi.fn(),
+  listConversationSources: vi.fn().mockResolvedValue([]),
+  addYouTubeSource: vi.fn(),
+  processYouTubeSource: vi.fn().mockResolvedValue({ status: "ready" }),
 }));
 
 const mockGetToken = vi.fn().mockResolvedValue("test-token");
@@ -47,6 +51,7 @@ const mockedGetConversationMessages = vi.mocked(getConversationMessages);
 const mockedCreateConversation = vi.mocked(createConversation);
 const mockedRenameConversation = vi.mocked(renameConversation);
 const mockedDeleteConversation = vi.mocked(deleteConversation);
+const mockedListConversationSources = vi.mocked(listConversationSources);
 
 async function renderApp() {
   render(<App />);
@@ -70,6 +75,7 @@ describe("App chat flow", () => {
     mockGetToken.mockResolvedValue("test-token");
     mockedListConversations.mockResolvedValue([]);
     mockedGetConversationMessages.mockResolvedValue([]);
+    mockedListConversationSources.mockResolvedValue([]);
 
     mockedCreateConversation.mockResolvedValue({
       id: "test-conversation-1",
@@ -280,6 +286,118 @@ describe("App chat flow", () => {
 
     await waitFor(() => {
       expect(screen.queryByText("To Be Deleted")).not.toBeInTheDocument();
+    });
+  });
+
+  it("displays thinking indicator immediately on submission and removes it when reply arrives", async () => {
+    const user = userEvent.setup();
+    let resolveReply: (value: { reply: string; conversation_id: string }) => void;
+    const pendingPromise = new Promise<{ reply: string; conversation_id: string }>(
+      (resolve) => {
+        resolveReply = resolve;
+      },
+    );
+
+    mockedSendMessage.mockReturnValueOnce(pendingPromise);
+
+    await renderApp();
+
+    const input = screen.getByRole("textbox", {
+      name: /message your ai assistant/i,
+    });
+    await user.type(input, "Tell me a story");
+    await user.keyboard("{Enter}");
+
+    // The thinking indicator is immediately visible
+    expect(await screen.findByTestId("ai-thinking-indicator")).toBeInTheDocument();
+    expect(screen.getByText("Thinking...")).toBeInTheDocument();
+
+    // The send button and input should be disabled from duplicate sending
+    expect(screen.getByRole("button", { name: "Sending message" })).toBeDisabled();
+    expect(
+      screen.getByRole("textbox", { name: /message your ai assistant/i }),
+    ).toBeDisabled();
+
+    // Now resolve the reply
+    resolveReply!({
+      reply: "Once upon a time in AI land...",
+      conversation_id: "test-conversation-1",
+    });
+
+    // The assistant reply appears
+    expect(
+      await screen.findByText("Once upon a time in AI land..."),
+    ).toBeInTheDocument();
+
+    // The thinking indicator disappears
+    expect(screen.queryByTestId("ai-thinking-indicator")).not.toBeInTheDocument();
+  });
+
+  it("aborts request and clears thinking indicator when stop button is clicked", async () => {
+    const user = userEvent.setup();
+    const pendingPromise = new Promise<{ reply: string; conversation_id: string }>(
+      () => {},
+    );
+    mockedSendMessage.mockReturnValueOnce(pendingPromise);
+
+    await renderApp();
+
+    const input = screen.getByRole("textbox", {
+      name: /message your ai assistant/i,
+    });
+    await user.type(input, "Cancel me");
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByTestId("ai-thinking-indicator")).toBeInTheDocument();
+
+    const stopBtn = screen.getByRole("button", {
+      name: /stop generating response/i,
+    });
+    await user.click(stopBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("ai-thinking-indicator")).not.toBeInTheDocument();
+    });
+  });
+
+  it("clears thinking indicator when switching conversations while request is pending", async () => {
+    const user = userEvent.setup();
+    mockedListConversations.mockResolvedValueOnce([
+      {
+        id: "conv-1",
+        title: "Conversation 1",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      {
+        id: "conv-2",
+        title: "Conversation 2",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ]);
+
+    const pendingPromise = new Promise<{ reply: string; conversation_id: string }>(
+      () => {},
+    );
+    mockedSendMessage.mockReturnValueOnce(pendingPromise);
+
+    await renderApp();
+
+    const input = screen.getByRole("textbox", {
+      name: /message your ai assistant/i,
+    });
+    await user.type(input, "Thinking in Conv 1");
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByTestId("ai-thinking-indicator")).toBeInTheDocument();
+
+    // Switch to Conversation 2
+    const conv2Button = screen.getByRole("button", { name: /conversation 2/i });
+    await user.click(conv2Button);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("ai-thinking-indicator")).not.toBeInTheDocument();
     });
   });
 });

@@ -1,10 +1,12 @@
 
+from langchain_community.retrievers.docarray import SearchType
+# from rag.graph import dense_retriever
 from collections import defaultdict
 
 from langchain_core.documents import Document
 from langchain_community.retrievers import BM25Retriever
 
-from rag.vector_store import load_vector_store
+from rag.vector_store import load_vector_store,get_conversation_vector_store
 from rag.config import TOP_K
 
 
@@ -78,6 +80,57 @@ def build_hybrid_retriever():
 
     return dense_retriever, bm25_retriever
 
+def build_conversation_hybrid_retriever(
+    conversation_id:str,
+):
+    """
+    Build dense and BM25 retrievers using only one conversation's
+    isolated FAISS index.
+
+    Raises an error if the conversation index is missing or empty.
+    Does not fall back to the global index.
+    """
+    if not conversation_id or not conversation_id.strip():
+        raise ValueError("A valid conversation ID is required.")
+
+    vector_store=get_conversation_vector_store(conversation_id)
+
+    if vector_store is None:
+        raise FileNotFoundError(
+            f"No FAISS index exists for conversation {conversation_id!r}."
+        )
+
+    documents=list(vector_store.docstore._dict.values())
+
+    if not documents:
+        raise ValueError(
+            f"The FAISS index for conversation {conversation_id!r} "
+            "contains no documents."
+        )
+
+    # The index is conversation-specific. Validate metadata as an
+    # additional safeguard against cross-conversation retrieval.
+
+    for document in documents:
+        indexed_conversation_id=document.metadata.get("conversation_id")
+
+        if indexed_conversation_id != conversation_id:
+            raise ValueError(
+                "Conversation index contains a document with "
+                "mismatched conversation metadata."
+            )
+
+    dense_retriever = vector_store.as_retriever(
+        search_type="similarity",
+        search_kwargs={"k": TOP_K},
+    )
+
+    bm25_retriever = BM25Retriever.from_documents(
+        documents,
+        k=TOP_K,
+    )
+
+    return dense_retriever, bm25_retriever        
 
 def hybrid_search(
     question: str,
@@ -94,3 +147,5 @@ def hybrid_search(
         ranked_lists=[dense_docs, keyword_docs],
         top_n=top_n,
     )
+
+

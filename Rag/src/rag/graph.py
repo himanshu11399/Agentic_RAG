@@ -6,41 +6,86 @@ from rag.evaluation import evaluate_grounding
 from rag.generation import generate_answer
 from rag.grading import grade_retrieved_context
 from rag.grounding_repair import repair_chain
-from rag.hybrid_retrieval import build_hybrid_retriever, hybrid_search
+from rag.hybrid_retrieval import (
+    build_hybrid_retriever,
+    hybrid_search,
+    build_conversation_hybrid_retriever
+    )
 from rag.query_rewrite import rewrite_query
 from rag.reranking import get_reranker, rerank_documents
+from rag.vector_store import get_conversation_vector_store
 
 MAX_QUESTION_RETRIES = 2
 MAX_ANSWER_RETRIES = 2
 
-dense_retriever, bm25_retriever = build_hybrid_retriever()
+dense_retriever=None
+bm25_retriever=None
 reranker = get_reranker()
+
+
+def get_global_retrievers():
+    """Load global retrievers only when first needed."""
+    global dense_retriever, bm25_retriever
+
+    if dense_retriever is None or bm25_retriever is None:
+        dense_retriever, bm25_retriever = build_hybrid_retriever()
+
+    return dense_retriever, bm25_retriever
+   
 
 
 class RAGState(TypedDict):
     question: str
     documents: list[Document]
     answer: str
-    context_relevance: Literal["relevant", "irrelevant"]
+    context_relevance: Literal["relevant", "not_relevant"]
     rewrite_question_retry_count: int
     answer_verdict: Literal["supported", "unsupported", "abstained"]
     answer_retry_count: int
+    conversation_id: str | None
+
 
 
 def retrieve_node(state: RAGState) -> dict:
+    conversation_id = state.get("conversation_id")
+
+    if conversation_id:
+        conversation_store = get_conversation_vector_store(
+            conversation_id
+        )
+
+        if conversation_store is not None:
+            # Use only this conversation's indexed documents.
+            selected_dense_retriever, selected_bm25_retriever = (
+                build_conversation_hybrid_retriever(conversation_id)
+            )
+        else:
+            # Fall back to the existing global index if no
+            # conversation-specific index exists.
+            selected_dense_retriever, selected_bm25_retriever = (
+                get_global_retrievers()
+            )
+    else:
+        selected_dense_retriever, selected_bm25_retriever = (
+            get_global_retrievers()
+        )
+
     candidates = hybrid_search(
         question=state["question"],
-        dense_retriever=dense_retriever,
-        bm25_retriever=bm25_retriever,
+        dense_retriever=selected_dense_retriever,
+        bm25_retriever=selected_bm25_retriever,
         top_n=20,
     )
+
     documents = rerank_documents(
         state["question"],
         candidates,
         reranker,
         top_n=TOP_K,
     )
+
     return {"documents": documents}
+
 
 
 def grade_node(state: RAGState) -> dict:
@@ -114,8 +159,10 @@ def repair_answer_node(state: RAGState) -> dict:
 def answer_fallback(state: RAGState) -> dict:
     return {
         "answer": (
-            "I couldn't verify a reliable answer from the retrieved "
-            "documents, so I won't present an unsupported claim."
+            "I found some relevant documents but could not produce an "
+            "answer that is fully supported by the evidence. To help, "
+            "try rephrasing your question or asking about a more "
+            "specific aspect of the topic."
         ),
         "answer_verdict": "abstained",
     }
@@ -124,8 +171,10 @@ def answer_fallback(state: RAGState) -> dict:
 def no_evidence(state: RAGState) -> dict:
     return {
         "answer": (
-            "I couldn't find enough relevant information in the indexed "
-            "documents to answer reliably."
+            "The indexed documents do not appear to contain information "
+            "relevant to this question. If you believe the answer should "
+            "be in your sources, try rephrasing or using different "
+            "keywords."
         ),
         "answer_verdict": "abstained",
     }
@@ -182,6 +231,7 @@ if __name__ == "__main__":
         "rewrite_question_retry_count": 0,
         "answer_verdict": "unsupported",
         "answer_retry_count": 0,
+        "conversation_id": None,
     }
     result = app.invoke(initial_state)
     print("\nAnswer:", result["answer"])

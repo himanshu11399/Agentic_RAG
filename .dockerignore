@@ -1,0 +1,22 @@
+# Docker Ignore - Root Context
+**/.git
+**/.gitignore
+**/.env
+**/.env.*
+!**/.env.example
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/node_modules
+**/dist
+**/*.log
+
+# Project-specific dynamic data (don't bake into images)
+backend/storage/pdfs/*
+backend/generated_notes/*
+Rag/data/conversation_indexes/*
+Rag/data/documents/*
+Rag/data/index/*

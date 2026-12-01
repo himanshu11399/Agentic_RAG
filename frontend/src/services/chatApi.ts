@@ -1,5 +1,5 @@
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const rawBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000").trim();
+const API_BASE_URL = rawBaseUrl.endsWith("/") ? rawBaseUrl.slice(0, -1) : rawBaseUrl;
 
 export interface ChatHistoryItem {
   role: "user" | "assistant";
@@ -9,6 +9,8 @@ export interface ChatHistoryItem {
 export interface ChatResponse {
   reply: string;
   conversation_id: string;
+  download_url?: string | null;
+  download_filename?: string | null;
 }
 
 export interface ConversationSummary {
@@ -27,6 +29,101 @@ export interface SavedMessage {
 
 export interface ConversationsResponse {
   conversations: ConversationSummary[];
+}
+
+export interface ConversationSource {
+  id: string;
+  conversation_id: string;
+  source_type: "pdf" | "youtube";
+  title: string;
+  original_name: string | null;
+  source_url: string | null;
+  status: "pending" | "processing" | "ready" | "failed";
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listConversationSources(
+  conversationId: string,
+  getToken: () => Promise<string | null>,
+): Promise<ConversationSource[]> {
+  const token = await getToken();
+
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/conversations/${encodeURIComponent(conversationId)}/sources`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+  } catch {
+    throw new ChatApiError("Unable to connect to the AI server.");
+  }
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ChatApiError(
+      body?.detail ?? `Failed to load sources (${response.status}).`,
+      response.status,
+    );
+  }
+
+  return (await response.json()) as ConversationSource[];
+}
+
+export async function addYouTubeSource(
+  conversationId: string,
+  url: string,
+  getToken: () => Promise<string | null>,
+): Promise<ConversationSource> {
+  const token = await getToken();
+
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/conversations/${encodeURIComponent(conversationId)}/sources/youtube`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ url }),
+      },
+    );
+  } catch {
+    throw new ChatApiError("Unable to connect to the AI server.");
+  }
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ChatApiError(
+      body?.detail ?? `Failed to add YouTube source (${response.status}).`,
+      response.status,
+    );
+  }
+
+  return (await response.json()) as ConversationSource;
 }
 
 export class ChatApiError extends Error {
@@ -394,4 +491,126 @@ export async function createConversation(
   }
 
   return (await response.json()) as ConversationSummary;
+}
+
+export async function processYouTubeSource(
+  conversationId: string,
+  sourceId: string,
+  getToken: () => Promise<string | null>,
+) {
+  const token = await getToken();
+
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/conversations/${encodeURIComponent(conversationId)}/sources/${encodeURIComponent(sourceId)}/process`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+  } catch {
+    throw new ChatApiError("Unable to connect to the AI server.");
+  }
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ChatApiError(
+      body?.detail ?? `Processing failed (${response.status}).`,
+      response.status,
+    );
+  }
+
+  return response.json();
+}
+
+export async function uploadPdfSource(
+  conversationId: string,
+  file: File,
+  getToken: () => Promise<string | null>,
+): Promise<ConversationSource> {
+  const token = await getToken();
+
+  if (!token) {
+    throw new Error("Your session has expired. Please sign in again.");
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/conversations/${encodeURIComponent(conversationId)}/sources/pdf`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      },
+    );
+  } catch {
+    throw new Error("Unable to connect to the backend.");
+  }
+
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(
+      typeof data?.detail === "string"
+        ? data.detail
+        : `PDF upload failed (${response.status}).`,
+    );
+  }
+
+  return data as ConversationSource;
+}
+
+export async function downloadFile(
+  downloadUrl: string,
+  filename: string,
+  getToken?: () => Promise<string | null>,
+): Promise<void> {
+  const token = getToken ? await getToken() : null;
+  const fullUrl = downloadUrl.startsWith("http")
+    ? downloadUrl
+    : `${API_BASE_URL}${downloadUrl.startsWith("/") ? "" : "/"}${downloadUrl}`;
+
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(fullUrl, {
+    method: "GET",
+    headers,
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => null);
+    throw new Error(
+      errorBody?.detail || `Failed to download file (${response.status})`,
+    );
+  }
+
+  const blob = await response.blob();
+  const blobUrl = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = filename || "notes.pdf";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.URL.revokeObjectURL(blobUrl);
 }
