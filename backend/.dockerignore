@@ -1,0 +1,17 @@
+# Backend Docker Ignore
+.env
+.env.*
+!.env.example
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+*.log
+storage/pdfs/*
+generated_notes/*
+.git
+.gitignore
+.vscode
+.idea

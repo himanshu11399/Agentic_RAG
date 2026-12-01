@@ -26,8 +26,9 @@ class FakeChatbotGraph:
     def __init__(self):
         self.last_state = None
 
-    def invoke(self, state):
+    def invoke(self, state, config=None):
         self.last_state = state
+        self.last_config = config
 
         return {
             "messages": [

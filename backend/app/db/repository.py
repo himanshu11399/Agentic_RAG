@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 from uuid import uuid4
 
@@ -5,6 +6,12 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app.core.config import settings
+from rag.index_cleanup import (
+    delete_conversation_index,
+    delete_source_from_conversation_index,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def get_connection() -> psycopg.Connection:
@@ -158,8 +165,16 @@ def delete_conversation(
     user_id: str,
     conversation_id: str,
 ) -> bool:
+    if not user_id or not conversation_id:
+        return False
+
+    conversation_id = conversation_id.strip()
+    user_id = user_id.strip()
+
     with get_connection() as connection:
         with connection.cursor() as cursor:
+            # Delete the conversation record directly. Foreign keys with ON DELETE CASCADE
+            # automatically remove associated messages and conversation_sources in Postgres.
             cursor.execute(
                 """
                 DELETE FROM conversations
@@ -167,7 +182,20 @@ def delete_conversation(
                 """,
                 (conversation_id, user_id),
             )
-            return cursor.rowcount > 0
+            conversation_deleted = cursor.rowcount > 0
+
+    # Only delete the persisted FAISS index files if the database record
+    # actually existed and belonged to this user.
+    if conversation_deleted:
+        try:
+            delete_conversation_index(conversation_id)
+        except Exception:
+            logger.exception(
+                "Failed to delete FAISS index for conversation %s",
+                conversation_id,
+            )
+
+    return conversation_deleted
         
         
 
@@ -202,4 +230,187 @@ def rename_conversation(
     return dict(row)
 
 
-        
+#*************************************Sources**************************
+def create_conversation_source(
+    user_id: str,
+    conversation_id: str,
+    source_type: str,
+    title: str,
+    original_name: str | None = None,
+    source_url: str | None = None,
+) -> dict[str, Any] | None:
+    """Create a source only when the conversation belongs to the user."""
+    if source_type not in {"pdf", "youtube"}:
+        raise ValueError("source_type must be 'pdf' or 'youtube'")
+
+    if source_type == "pdf" and not original_name:
+        raise ValueError("original_name is required for PDF sources")
+
+    if source_type == "youtube" and not source_url:
+        raise ValueError("source_url is required for YouTube sources")
+
+    source_id = str(uuid4())
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO conversation_sources (
+                    id, conversation_id, user_id, source_type,
+                    title, original_name, source_url
+                )
+                SELECT %s, c.id, c.user_id, %s, %s, %s, %s
+                FROM conversations AS c
+                WHERE c.id = %s AND c.user_id = %s
+                RETURNING id, conversation_id, user_id, source_type,
+                          title, original_name, source_url, status,
+                          error_message, created_at, updated_at
+                """,
+                (
+                    source_id,
+                    source_type,
+                    title,
+                    original_name,
+                    source_url,
+                    conversation_id,
+                    user_id,
+                ),
+            )
+            return cursor.fetchone()
+
+
+def list_conversation_sources(
+    user_id: str,
+    conversation_id: str,
+) -> list[dict[str, Any]] | None:
+    """Return sources, or None if the conversation is not owned by the user."""
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id
+                FROM conversations
+                WHERE id = %s AND user_id = %s
+                """,
+                (conversation_id, user_id),
+            )
+            
+            if cursor.fetchone() is None:
+                return None
+
+            cursor.execute(
+                """
+                SELECT id, conversation_id, source_type, title,
+                       original_name, source_url, status, error_message,
+                       created_at, updated_at
+                FROM conversation_sources
+                WHERE conversation_id = %s AND user_id = %s
+                ORDER BY created_at DESC
+                """,
+                (conversation_id, user_id),
+            )
+            return cursor.fetchall()
+
+def delete_conversation_source(
+    user_id: str,
+    conversation_id: str,
+    source_id: str,
+) -> bool:
+    """Delete a source only if it belongs to the user's conversation."""
+    if not user_id or not conversation_id or not source_id:
+        return False
+
+    conversation_id = str(conversation_id).strip()
+    source_id = str(source_id).strip()
+    user_id = str(user_id).strip()
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                DELETE FROM conversation_sources AS s
+                USING conversations AS c
+                WHERE s.id = %s
+                  AND s.conversation_id = c.id
+                  AND s.conversation_id = %s
+                  AND s.user_id = %s
+                  AND c.user_id = %s
+                """,
+                (
+                    source_id,
+                    conversation_id,
+                    user_id,
+                    user_id,
+                ),
+            )
+            deleted = cursor.rowcount > 0
+
+    # Clean up the source chunks from the conversation's FAISS index if deleted from DB
+    if deleted:
+        try:
+            delete_source_from_conversation_index(conversation_id, source_id)
+        except Exception:
+            logger.exception(
+                "Failed to remove source %s chunks from FAISS index for conversation %s",
+                source_id,
+                conversation_id,
+            )
+
+    return deleted  
+
+def get_conversation_source(
+    user_id:str,
+    conversation_id:str,
+    source_id:str,
+)->dict[str,Any] | None:
+   with get_connection() as connection:
+       with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT id, conversation_id, user_id, source_type,
+                   title, original_name, source_url, status,
+                   error_message, created_at, updated_at
+            FROM conversation_sources
+            WHERE id = %s
+              AND conversation_id = %s
+              AND user_id = %s
+            """,
+            (source_id, conversation_id, user_id),
+        )
+        return cursor.fetchone()
+
+def update_conversation_source_status(
+    user_id:str,
+    conversation_id:str,
+    source_id:str,
+    status:str,
+    error_message:str | None=None
+)->bool:
+    if status not in {"pending","processing","ready","failed"}:
+        raise ValueError("Invalid source status")
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE conversation_sources AS s
+                SET status = %s,
+                    error_message = %s,
+                    updated_at = NOW()
+                FROM conversations AS c
+                WHERE s.id = %s
+                  AND s.conversation_id = %s
+                  AND s.user_id = %s
+                  AND c.id = s.conversation_id
+                  AND c.user_id = %s
+                """,
+                (
+                    status,
+                    error_message,
+                    source_id,
+                    conversation_id,
+                    user_id,
+                    user_id,
+                )
+            )
+            return cursor.rowcount>0
