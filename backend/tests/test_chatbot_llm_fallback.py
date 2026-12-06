@@ -50,8 +50,8 @@ def test_chatbot_node_switches_to_meta_when_groq_rate_limited(monkeypatch):
     )
 
     assert result["messages"][0].content == "Meta fallback response"
-    # Groq receives named/required tool_choice; Meta fallback receives tool_choice='auto' (no tool_choice arg).
-    assert mock_groq.bind_tools.call_args.kwargs == {"tool_choice": "required"}
+    # Groq receives named 'rag_tool' tool_choice; Meta fallback receives tool_choice='auto' (no tool_choice arg).
+    assert mock_groq.bind_tools.call_args.kwargs == {"tool_choice": "rag_tool"}
     assert mock_meta.bind_tools.call_args.kwargs == {}
 
 

@@ -638,66 +638,8 @@ def youtube_notes(
     language: str = "English",
     config: RunnableConfig = None,
 ) -> dict:
-    """
-    Generate structured study notes and a downloadable PDF from a YouTube video.
-
-    This LangChain tool provides an end-to-end YouTube note-generation
-    workflow. It accepts a YouTube URL, retrieves the available captions,
-    generates structured educational notes using the configured NVIDIA
-    language model, and converts the final notes into a PDF document.
-
-    The authenticated user's ID is obtained from the RunnableConfig when
-    available so that generated PDFs can be stored in a user-specific
-    directory.
-
-    Args:
-        youtube_url (str): Full YouTube video URL from which study notes
-            should be generated.
-        language (str): Preferred language for transcript selection and
-            generated notes. Defaults to "English".
-        config (RunnableConfig): Optional LangChain runtime configuration
-            containing configurable values such as the authenticated
-            user ID.
-
-    Returns:
-        dict: Structured execution result.
-
-        On success:
-            {
-                "success": True,
-                "video_id": str,
-                "language": str,
-                "filename": str,
-                "pdf_path": str,
-                "message": str
-            }
-
-        On failure:
-            {
-                "success": False,
-                "message": str
-            }
-
-    Processing Workflow:
-        1. Read the authenticated user ID from the runtime configuration.
-        2. Validate the supplied YouTube URL.
-        3. Extract the YouTube video ID.
-        4. Retrieve available captions in the preferred language.
-        5. Generate structured notes using the NVIDIA language model.
-        6. Convert the generated notes into a formatted PDF.
-        7. Return the PDF filename, filesystem path, and execution status.
-
-    Error Handling:
-        Unexpected errors are logged and returned as a structured failure
-        response instead of terminating the tool execution.
-
-    Notes:
-        - This tool requires accessible YouTube captions.
-        - The PDF is saved on the backend filesystem.
-        - The returned pdf_path is a filesystem path, not automatically
-          a publicly accessible download URL.
-        - A separate authenticated API endpoint or file-serving mechanism
-          is required if the frontend needs to download the generated PDF.
+    """Generate structured study notes and a downloadable PDF from a YouTube video URL.
+    Pass `youtube_url` and optional `language` (defaults to "English").
     """
 
     pdf_path = None
@@ -732,40 +674,8 @@ def youtube_notes(
 
 @tool("Youtube_Transcript")
 def youtube_transcript(youtube_url: str) -> str:
-    """
-    Retrieve the complete available caption transcript from a YouTube video.
-
-    This LangChain tool accepts a YouTube URL, validates the URL,
-    extracts the video identifier, and retrieves the available caption
-    transcript using YouTubeTranscriptApi.
-
-    The retrieved transcript is returned as plain text so that other
-    agents, tools, or downstream processing workflows can use it directly.
-
-    Args:
-        youtube_url (str): Full YouTube video URL whose transcript
-            needs to be retrieved.
-
-    Returns:
-        str: Combined transcript text when retrieval succeeds.
-             A descriptive error message when retrieval fails.
-
-    Processing Workflow:
-        1. Validate the supplied YouTube URL.
-        2. Extract the YouTube video ID.
-        3. Retrieve the available transcript.
-        4. Return the combined transcript text.
-
-    Error Handling:
-        Unexpected errors are logged and converted into a readable
-        error message.
-
-    Notes:
-        - This tool retrieves existing captions and does not perform
-          audio transcription.
-        - Transcript availability depends on YouTube's caption settings.
-        - Unlike Youtube_Notes, this tool does not generate summaries,
-          study notes, or PDF documents.
+    """Retrieve the plain-text caption transcript for a YouTube video URL.
+    Does not generate study notes or PDFs (use Youtube_Notes for notes/PDFs).
     """
     try:
         video_id = extract_video_id(youtube_url)
