@@ -7,11 +7,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(BACKEND_DIR / '.env')
 
 class Setting:
-    # LLM Provider configuration: 'meta' or 'groq'
-    LLM_PROVIDER = os.getenv(
-        "LLM_PROVIDER",
-        "meta" if os.getenv("META_API_KEY") else "groq"
-    ).strip().lower()
+    # LLM Provider configuration: 'groq' (primary) with optional 'meta' rate-limit fallback
+    LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq").strip().lower()
 
     # Meta Model API configuration
     META_API_KEY = os.getenv("META_API_KEY", "").strip()
@@ -74,21 +71,17 @@ class Setting:
         return keys
 
     def validate_settings(self) -> None:
-        if self.LLM_PROVIDER == "meta":
-            if not self.META_API_KEY:
-                raise ValueError("META_API_KEY is required when LLM_PROVIDER is set to 'meta'.")
-        else:
-            keys = self.groq_api_keys
-            if not keys:
-                raise ValueError(
-                    "No Groq API keys configured. Please configure at least one of "
-                    "GROQ_API_KEY_1, GROQ_API_KEY_2, GROQ_API_KEY_3, or GROQ_API_KEY."
-                )
-            # Ensure GROQ_API_KEY is populated for backward compatibility with existing code
-            if not self.GROQ_API_KEY:
-                self.GROQ_API_KEY = keys[0]
-            if not self.GROQ_MODEL:
-                raise ValueError("GROQ_MODEL is not set")
+        keys = self.groq_api_keys
+        if not keys:
+            raise ValueError(
+                "No Groq API keys configured. Please configure at least one of "
+                "GROQ_API_KEY_1, GROQ_API_KEY_2, GROQ_API_KEY_3, or GROQ_API_KEY."
+            )
+        # Ensure GROQ_API_KEY is populated for backward compatibility with existing code
+        if not self.GROQ_API_KEY:
+            self.GROQ_API_KEY = keys[0]
+        if not self.GROQ_MODEL:
+            raise ValueError("GROQ_MODEL is not set")
 
 settings = Setting()
 settings.validate_settings()

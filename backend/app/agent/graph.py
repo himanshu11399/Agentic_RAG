@@ -1,4 +1,11 @@
-from app.core.groq_key_manager import get_groq_chat_model
+import logging
+from app.core.groq_key_manager import (
+    GroqAllKeysExhaustedError,
+    get_groq_chat_model,
+    is_rate_limit_error,
+)
+
+logger = logging.getLogger(__name__)
 
 from langchain_core.messages import SystemMessage, HumanMessage
 from langgraph.graph import StateGraph, END, START
@@ -104,19 +111,25 @@ def is_document_specific_question(content: Optional[str]) -> bool:
 
 
 def get_chat_model():
-    """Initialise the configured LLM based on LLM_PROVIDER ('meta' or 'groq')."""
-    if getattr(settings, "LLM_PROVIDER", "groq") == "meta" and settings.META_API_KEY:
-        from langchain_openai import ChatOpenAI
-        return ChatOpenAI(
-            model=settings.META_MODEL,
-            api_key=settings.META_API_KEY,
-            base_url=settings.META_BASE_URL,
-            temperature=0.7,
-            timeout=60,
-        )
-
+    """Initialize the primary Groq chat model with multi-key rotation."""
     return get_groq_chat_model(
         model=settings.GROQ_MODEL,
+        temperature=0.7,
+        timeout=60,
+    )
+
+
+def get_meta_fallback_model():
+    """Initialize the Meta fallback model when Groq keys are rate-limited."""
+    if not settings.META_API_KEY or not settings.META_MODEL:
+        return None
+
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=settings.META_MODEL,
+        api_key=settings.META_API_KEY,
+        base_url=settings.META_BASE_URL,
         temperature=0.7,
         timeout=60,
     )
@@ -687,6 +700,22 @@ def _trim_messages_for_llm(messages: list, max_messages: int = 8) -> list:
     return trimmed
 
 
+def _bind_chatbot_tools(
+    base_model,
+    latest_message,
+    allow_named_tool_choice: bool = True,
+):
+    """Bind tools to the selected chat model, respecting provider tool_choice support."""
+    if isinstance(latest_message, HumanMessage) and allow_named_tool_choice:
+        if is_youtube_transcript_question(latest_message.content):
+            return base_model.bind_tools(tools, tool_choice="Youtube_Transcript")
+        if is_youtube_notes_question(latest_message.content):
+            return base_model.bind_tools(tools, tool_choice="Youtube_Notes")
+        if is_document_specific_question(latest_message.content):
+            return base_model.bind_tools(tools, tool_choice="required")
+    return base_model.bind_tools(tools)
+
+
 def Chatbot_node(state: ChatState, config: RunnableConfig = None) -> dict:
     messages = state["messages"]
     trimmed_messages = _trim_messages_for_llm(messages, max_messages=8)
@@ -697,22 +726,51 @@ def Chatbot_node(state: ChatState, config: RunnableConfig = None) -> dict:
     ]
     latest_message = messages[-1] if messages else None
 
-    supports_named_tool_choice = getattr(settings, "LLM_PROVIDER", "groq") == "groq"
-    if isinstance(latest_message, HumanMessage) and supports_named_tool_choice:
-        if is_youtube_transcript_question(latest_message.content):
-            model = llm.bind_tools(tools, tool_choice="Youtube_Transcript")
-        elif is_youtube_notes_question(latest_message.content):
-            model = llm.bind_tools(tools, tool_choice="Youtube_Notes")
-        elif is_document_specific_question(latest_message.content):
-            model = llm.bind_tools(tools, tool_choice="required")
-        else:
-            model = llm.bind_tools(tools)
-    else:
-        # For providers like Meta that only support tool_choice='auto', or post-tool execution
-        model = llm.bind_tools(tools)
+    primary_model = _bind_chatbot_tools(
+        llm,
+        latest_message,
+        allow_named_tool_choice=True,
+    )
 
-    response = model.invoke(prompt_messages, config=config)
-    return {"messages": [response]}
+    try:
+        response = primary_model.invoke(prompt_messages, config=config)
+        return {"messages": [response]}
+    except Exception as groq_exc:
+        is_rate_limit, _ = is_rate_limit_error(groq_exc)
+        status_code = getattr(groq_exc, "status_code", None)
+        if (
+            not isinstance(groq_exc, GroqAllKeysExhaustedError)
+            and not is_rate_limit
+            and status_code != 413
+        ):
+            raise
+
+        meta_base_model = get_meta_fallback_model()
+        if meta_base_model is None:
+            raise
+
+        logger.warning(
+            "Groq rate-limited/exhausted (%s); switching to Meta fallback model '%s'.",
+            type(groq_exc).__name__,
+            settings.META_MODEL,
+        )
+        # Meta endpoint only supports tool_choice='auto'
+        fallback_model = _bind_chatbot_tools(
+            meta_base_model,
+            latest_message,
+            allow_named_tool_choice=False,
+        )
+        try:
+            response = fallback_model.invoke(prompt_messages, config=config)
+            return {"messages": [response]}
+        except Exception as meta_exc:
+            logger.error(
+                "Meta fallback model '%s' also failed (%s: %s).",
+                settings.META_MODEL,
+                type(meta_exc).__name__,
+                meta_exc,
+            )
+            raise groq_exc from meta_exc
 
 
 builder = StateGraph(ChatState)

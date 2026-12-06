@@ -131,6 +131,11 @@ def is_rate_limit_error(exc: Exception | None) -> tuple[bool, float | None]:
     if status_code == 429:
         return True, _extract_retry_after(exc)
 
+    # HTTP 413 indicates a single request exceeded the model's ITPM payload size limit;
+    # do not cool down all API keys for smaller requests.
+    if status_code == 413:
+        return False, None
+
     err_str = f"{type(exc).__name__}: {str(exc)}".lower()
     rate_limit_indicators = (
         "rate_limit_exceeded",
