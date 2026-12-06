@@ -16,6 +16,7 @@ JINA_API_KEY = os.getenv("JINA_API_KEY", "").strip()
 JINA_EMBEDDING_MODEL = os.getenv(
     "JINA_EMBEDDING_MODEL", "jina-embeddings-v5-text-small"
 ).strip()
+JINA_RERANK_MODEL = os.getenv("JINA_RERANK_MODEL", "jina-reranker-v3").strip()
 
 _SUPPORTED_JINA_V5_SMALL_DIMS = {32, 64, 128, 256, 512, 768, 1024}
 _raw_dims = os.getenv("JINA_EMBEDDING_DIMENSIONS", "1024").strip()

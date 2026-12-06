@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from langchain_community.document_loaders import (
     DirectoryLoader,
     PyPDFLoader,
@@ -23,17 +21,17 @@ def load_documents():
         str(DATA_DIR),
         glob="**/*.pdf",
         loader_cls=PyPDFLoader,
-        show_progress=True,
+        show_progress=False,
     )
     documents.extend(pdf_loader.load())
 
-     # Load text files
+    # Load text files
     txt_loader = DirectoryLoader(
         str(DATA_DIR),
         glob="**/*.txt",
         loader_cls=TextLoader,
         loader_kwargs={"encoding": "utf-8"},
-        show_progress=True,
+        show_progress=False,
     )
     documents.extend(txt_loader.load())
 

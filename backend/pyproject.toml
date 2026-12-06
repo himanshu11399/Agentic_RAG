@@ -28,7 +28,6 @@ dependencies = [
     "reportlab>=5.0.1",
     "requests>=2.34.2",
     "resend>=2.50.0",
-    "sentence-transformers>=6.1.0",
     "tavily>=1.1.0",
     "uvicorn[standard]>=0.54.0",
     "youtube-transcript-api>=1.2.4",

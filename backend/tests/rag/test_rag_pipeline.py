@@ -12,6 +12,7 @@ from rag import generation
 from rag import graph as rag_graph_module
 from rag import hybrid_retrieval
 from rag import ingestion
+from rag import jina_client
 from rag import jina_embeddings
 from rag import rag_tool as rag_tool_module
 from rag import reranking
@@ -72,7 +73,7 @@ def test_jina_embeddings_retries_on_rate_limit(monkeypatch):
             return httpx.Response(status_code=429, json={"detail": "Rate limited"})
         return _make_fake_jina_response(["ok"], 1024)
 
-    monkeypatch.setattr(jina_embeddings.time, "sleep", lambda _: None)
+    monkeypatch.setattr(jina_client.time, "sleep", lambda _: None)
     embedder = jina_embeddings.JinaEmbeddings(api_key="test-jina-key", max_retries=2)
     embedder._client = httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -127,8 +128,8 @@ def test_jina_sequential_batching_delay_and_progress_logging(monkeypatch, caplog
 
 def test_jina_retry_after_header_and_backoff_with_jitter(monkeypatch):
     sleep_calls = []
-    monkeypatch.setattr(jina_embeddings.time, "sleep", lambda s: sleep_calls.append(s))
-    monkeypatch.setattr(jina_embeddings.random, "uniform", lambda a, b: b * 0.5)
+    monkeypatch.setattr(jina_client.time, "sleep", lambda s: sleep_calls.append(s))
+    monkeypatch.setattr(jina_client.random, "uniform", lambda a, b: b * 0.5)
 
     attempts = {"count": 0}
 
@@ -161,7 +162,7 @@ def test_jina_retry_after_header_and_backoff_with_jitter(monkeypatch):
 
 def test_jina_does_not_retry_auth_or_bad_request_errors(monkeypatch):
     sleep_calls = []
-    monkeypatch.setattr(jina_embeddings.time, "sleep", lambda s: sleep_calls.append(s))
+    monkeypatch.setattr(jina_client.time, "sleep", lambda s: sleep_calls.append(s))
 
     for status_code in (400, 401, 403, 422):
         attempts = {"count": 0}
@@ -434,9 +435,30 @@ def test_conversation_hybrid_retriever_enforces_isolation(monkeypatch):
         hybrid_retrieval.build_conversation_hybrid_retriever("conv-attacker")
 
 
-def test_cross_encoder_reranking_orders_by_score_and_preserves_metadata():
-    fake_reranker = MagicMock()
-    fake_reranker.predict.return_value = [0.2, 0.95, 0.5]
+def test_jina_reranker_orders_by_score_and_preserves_metadata(monkeypatch):
+    captured_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        payload = json.loads(request.content.decode("utf-8"))
+        captured_payloads.append(payload)
+        return httpx.Response(
+            status_code=200,
+            json={
+                "model": config.JINA_RERANK_MODEL,
+                "results": [
+                    {"index": 1, "relevance_score": 0.95},
+                    {"index": 2, "relevance_score": 0.5},
+                ],
+            },
+        )
+
+    reranker = reranking.JinaReranker(
+        api_key="test-jina-key",
+        model="jina-reranker-v3",
+    )
+    reranker._client = httpx.Client(transport=httpx.MockTransport(handler))
 
     docs = [
         Document(page_content="Low", metadata={"source": "a.pdf"}),
@@ -444,11 +466,26 @@ def test_cross_encoder_reranking_orders_by_score_and_preserves_metadata():
         Document(page_content="Mid", metadata={"source": "c.pdf"}),
     ]
 
-    ranked = reranking.rerank_documents("test query", docs, fake_reranker, top_n=2)
+    ranked = reranking.rerank_documents("test query", docs, reranker, top_n=2)
     assert [d.page_content for d in ranked] == ["High", "Mid"]
     assert ranked[0].metadata["rerank_score"] == pytest.approx(0.95)
     assert ranked[0].metadata["source"] == "b.pdf"
-    assert reranking.rerank_documents("", docs, fake_reranker) == []
+    assert captured_payloads[0]["return_documents"] is False
+    assert captured_payloads[0]["top_n"] == 2
+    assert captured_payloads[0]["documents"] == ["Low", "High", "Mid"]
+    assert reranking.rerank_documents("", docs, reranker) == []
+
+
+def test_get_reranker_caches_jina_instance(monkeypatch):
+    reranking.get_reranker.cache_clear()
+    monkeypatch.setattr(reranking, "validate_jina_config", lambda: "test-jina-key")
+
+    r1 = reranking.get_reranker()
+    r2 = reranking.get_reranker()
+    assert r1 is r2
+    assert isinstance(r1, reranking.JinaReranker)
+    assert r1.model == config.JINA_RERANK_MODEL
+    reranking.get_reranker.cache_clear()
 
 
 def test_groq_generation_and_grounding_evaluation(monkeypatch):
@@ -490,7 +527,7 @@ def test_complete_langgraph_execution_with_rewrite_and_repair(monkeypatch):
     mock_bm25 = MagicMock()
     mock_bm25.invoke.return_value = [doc]
     fake_reranker = MagicMock()
-    fake_reranker.predict.return_value = [0.99]
+    fake_reranker.rerank.return_value = [(0, 0.99)]
 
     monkeypatch.setattr(
         rag_graph_module,
