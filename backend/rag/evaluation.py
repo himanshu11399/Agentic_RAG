@@ -1,22 +1,12 @@
+from functools import lru_cache
 from typing import Literal
 
-from langchain_groq import ChatGroq
-from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
-from rag.config import GROQ_API_KEY, GROQ_MODEL
+from rag.llm import get_groq_llm
 
-try:
-    from app.core.groq_key_manager import get_groq_chat_model
-    llm = get_groq_chat_model(model=GROQ_MODEL, temperature=0)
-except Exception:
-    llm = ChatGroq(
-        api_key=GROQ_API_KEY,
-        model=GROQ_MODEL,
-        temperature=0,
-    )
-
-evaluation_prompt = ChatPromptTemplate.from_messages(
+_EVALUATION_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
@@ -67,42 +57,50 @@ Label:""",
     ]
 )
 
-evaluation_chain = evaluation_prompt | llm | StrOutputParser()
+_ABSTENTION_PHRASES = (
+    "couldn't find enough relevant information",
+    "could not find enough relevant information",
+    "not enough information in the provided context",
+    "cannot answer from the provided context",
+    "don't have enough information",
+    "do not contain information to answer",
+    "available documents do not contain",
+)
+
+
+@lru_cache(maxsize=1)
+def get_evaluation_chain():
+    """Build and cache the grounding evaluation chain."""
+    return _EVALUATION_PROMPT | get_groq_llm(temperature=0) | StrOutputParser()
+
 
 def evaluate_grounding(
     question: str,
     context: str,
     answer: str,
-) -> Literal["supported","unsupported","abstained"]:
+) -> Literal["supported", "unsupported", "abstained"]:
     """Evaluate if the answer is grounded in the context."""
-    
-    abstention_phrases = (
-        "couldn't find enough relevant information",
-        "could not find enough relevant information",
-        "not enough information in the provided context",
-        "cannot answer from the provided context",
-        "don't have enough information",
-        "do not contain information to answer",
-        "available documents do not contain",
-    )
+    normalized_answer = (answer or "").strip().lower()
+    if not normalized_answer:
+        return "unsupported"
 
-    normalized_answer = answer.strip().lower()
-
-    if any(phrase in normalized_answer for phrase in abstention_phrases):
+    if any(phrase in normalized_answer for phrase in _ABSTENTION_PHRASES):
         return "abstained"
 
-    result=evaluation_chain.invoke({
-        "question":question,
-        "context":context,
-        "answer":answer
-    })
-    
-    label=result.strip().lower()
+    result = get_evaluation_chain().invoke(
+        {
+            "question": question,
+            "context": context,
+            "answer": answer,
+        }
+    )
 
-    if label=="supported":
+    label = result.strip().lower()
+
+    if label == "supported":
         return "supported"
-    elif label=="abstained":
-        return "abstained"    
-    
+    if label == "abstained":
+        return "abstained"
+
     # Treat unexpected output conservatively.
     return "unsupported"

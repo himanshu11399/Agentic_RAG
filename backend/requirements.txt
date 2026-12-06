@@ -21,15 +21,13 @@ tavily>=1.1.0
 youtube-transcript-api>=1.2.4
 
 # RAG & Embeddings
-langchain>=1.4.6
 langchain-community>=0.4.2
 langchain-text-splitters>=1.1.3
-langchain-huggingface>=1.2.3
-faiss-cpu>=1.15.1
+langchain-mongodb>=0.12.1
+pymongo>=4.20.2
 pypdf>=6.20.1
 rank-bm25>=0.2.2
 sentence-transformers>=6.1.0
-google-genai>=2.31.0
 
 # Testing
 pytest>=9.1.1

@@ -1,22 +1,12 @@
+from functools import lru_cache
 from typing import Literal
 
-from langchain_groq import ChatGroq
-from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
-from rag.config import GROQ_API_KEY, GROQ_MODEL
+from rag.llm import get_groq_llm
 
-try:
-    from app.core.groq_key_manager import get_groq_chat_model
-    grader_llm = get_groq_chat_model(model=GROQ_MODEL, temperature=0)
-except Exception:
-    grader_llm = ChatGroq(
-        api_key=GROQ_API_KEY,
-        model=GROQ_MODEL,
-        temperature=0,
-    )
-
-grader_prompt = ChatPromptTemplate.from_messages(
+_GRADER_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
@@ -57,17 +47,27 @@ Retrieved documents:
         ),
     ]
 )
-grader_chain = grader_prompt | grader_llm | StrOutputParser()
+
+
+@lru_cache(maxsize=1)
+def get_grader_chain():
+    """Build and cache the context relevance grading chain."""
+    return _GRADER_PROMPT | get_groq_llm(temperature=0) | StrOutputParser()
+
 
 def grade_retrieved_context(
-    question:str,
-    documents:list,
-)->Literal["relevant","not_relevant"]:
-    context = "\n\n".join(doc.page_content for doc in documents)
-    result=grader_chain.invoke({"question":question,"context":context})
-    normalized=result.strip().lower()
+    question: str,
+    documents: list,
+) -> Literal["relevant", "not_relevant"]:
+    """Evaluate whether retrieved documents are relevant to the question."""
+    if not documents:
+        return "not_relevant"
 
-    if normalized=="relevant":
+    context = "\n\n".join(doc.page_content for doc in documents)
+    result = get_grader_chain().invoke({"question": question, "context": context})
+    normalized = result.strip().lower()
+
+    if normalized == "relevant":
         return "relevant"
 
-    return "not_relevant"    
+    return "not_relevant"

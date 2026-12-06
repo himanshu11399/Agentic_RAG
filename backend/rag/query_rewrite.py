@@ -1,20 +1,11 @@
-from langchain_groq import ChatGroq
-from langchain_core.prompts import ChatPromptTemplate
+from functools import lru_cache
+
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
-from rag.config import GROQ_API_KEY, GROQ_MODEL
+from rag.llm import get_groq_llm
 
-try:
-    from app.core.groq_key_manager import get_groq_chat_model
-    llm = get_groq_chat_model(model=GROQ_MODEL, temperature=0)
-except Exception:
-    llm = ChatGroq(
-        api_key=GROQ_API_KEY,
-        model=GROQ_MODEL,
-        temperature=0,
-    )
-
-rewrite_prompt = ChatPromptTemplate.from_messages(
+_REWRITE_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
@@ -44,8 +35,15 @@ conversation history.
     ]
 )
 
-rewrite_chain = rewrite_prompt | llm | StrOutputParser()
+
+@lru_cache(maxsize=1)
+def get_rewrite_chain():
+    """Build and cache the search-query rewrite chain."""
+    return _REWRITE_PROMPT | get_groq_llm(temperature=0) | StrOutputParser()
+
 
 def rewrite_query(question: str) -> str:
     """Rewrite a user's question for better retrieval."""
-    return rewrite_chain.invoke({"question": question}).strip()
+    if not question or not question.strip():
+        return ""
+    return get_rewrite_chain().invoke({"question": question}).strip()

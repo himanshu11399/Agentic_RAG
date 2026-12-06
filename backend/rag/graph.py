@@ -1,37 +1,39 @@
+import logging
 from typing import Literal, TypedDict
+
 from langchain_core.documents import Document
 from langgraph.graph import END, START, StateGraph
+
 from rag.config import TOP_K
 from rag.evaluation import evaluate_grounding
 from rag.generation import generate_answer
 from rag.grading import grade_retrieved_context
-from rag.grounding_repair import repair_chain
+from rag.grounding_repair import repair_answer
 from rag.hybrid_retrieval import (
+    build_conversation_hybrid_retriever,
     build_hybrid_retriever,
     hybrid_search,
-    build_conversation_hybrid_retriever
-    )
+)
 from rag.query_rewrite import rewrite_query
 from rag.reranking import get_reranker, rerank_documents
-from rag.vector_store import get_conversation_vector_store
+
+logger = logging.getLogger(__name__)
 
 MAX_QUESTION_RETRIES = 2
 MAX_ANSWER_RETRIES = 2
 
-dense_retriever=None
-bm25_retriever=None
-reranker = get_reranker()
+dense_retriever = None
+bm25_retriever = None
 
 
 def get_global_retrievers():
-    """Load global retrievers only when first needed."""
+    """Load global retrievers lazily and reuse them across invocations."""
     global dense_retriever, bm25_retriever
 
     if dense_retriever is None or bm25_retriever is None:
         dense_retriever, bm25_retriever = build_hybrid_retriever()
 
     return dense_retriever, bm25_retriever
-   
 
 
 class RAGState(TypedDict):
@@ -45,30 +47,25 @@ class RAGState(TypedDict):
     conversation_id: str | None
 
 
-
 def retrieve_node(state: RAGState) -> dict:
     conversation_id = state.get("conversation_id")
 
-    if conversation_id:
-        conversation_store = get_conversation_vector_store(
-            conversation_id
-        )
-
-        if conversation_store is not None:
-            # Use only this conversation's indexed documents.
+    if conversation_id and conversation_id.strip():
+        try:
             selected_dense_retriever, selected_bm25_retriever = (
                 build_conversation_hybrid_retriever(conversation_id)
             )
-        else:
-            # Fall back to the existing global index if no
-            # conversation-specific index exists.
-            selected_dense_retriever, selected_bm25_retriever = (
-                get_global_retrievers()
+            logger.debug("Using conversation hybrid retriever for %s", conversation_id)
+        except FileNotFoundError:
+            # Fall back to the global index when no conversation-specific
+            # documents have been indexed for this conversation.
+            selected_dense_retriever, selected_bm25_retriever = get_global_retrievers()
+            logger.debug(
+                "No conversation docs for %s; falling back to global retriever",
+                conversation_id,
             )
     else:
-        selected_dense_retriever, selected_bm25_retriever = (
-            get_global_retrievers()
-        )
+        selected_dense_retriever, selected_bm25_retriever = get_global_retrievers()
 
     candidates = hybrid_search(
         question=state["question"],
@@ -77,6 +74,7 @@ def retrieve_node(state: RAGState) -> dict:
         top_n=20,
     )
 
+    reranker = get_reranker()
     documents = rerank_documents(
         state["question"],
         candidates,
@@ -85,7 +83,6 @@ def retrieve_node(state: RAGState) -> dict:
     )
 
     return {"documents": documents}
-
 
 
 def grade_node(state: RAGState) -> dict:
@@ -130,7 +127,7 @@ def grounding_eval_node(state: RAGState) -> dict:
 def route_after_evaluation(state: RAGState) -> str:
     verdict = state.get("answer_verdict")
 
-    # If the answer is verified or an intentional refusal, terminate cleanly
+    # If the answer is verified or an intentional refusal, terminate cleanly.
     if verdict in ("supported", "abstained"):
         return "finish"
 
@@ -142,13 +139,11 @@ def route_after_evaluation(state: RAGState) -> str:
 
 def repair_answer_node(state: RAGState) -> dict:
     previous_answer = state.get("answer", "") or ""
-    repaired_answer = repair_chain.invoke(
-        {
-            "question": state["question"],
-            "context": get_context(state),
-            "previous_answer": previous_answer,
-        }
-    ).strip()
+    repaired_answer = repair_answer(
+        question=state["question"],
+        context=get_context(state),
+        previous_answer=previous_answer,
+    )
 
     return {
         "answer": repaired_answer,
@@ -227,7 +222,7 @@ if __name__ == "__main__":
         "question": "What are the standard working hours?",
         "documents": [],
         "answer": "",
-        "context_relevance": "irrelevant",
+        "context_relevance": "not_relevant",
         "rewrite_question_retry_count": 0,
         "answer_verdict": "unsupported",
         "answer_retry_count": 0,

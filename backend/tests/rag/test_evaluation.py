@@ -1,5 +1,5 @@
-from rag.graph import build_rag_graph
 from rag.evaluation import evaluate_grounding
+from rag.graph import build_rag_graph
 
 
 def main():
@@ -10,17 +10,16 @@ def main():
             "question": question,
             "documents": [],
             "answer": "",
-            "relevance": "",
-            "retry_count": 0,
+            "context_relevance": "not_relevant",
+            "rewrite_question_retry_count": 0,
+            "answer_verdict": "unsupported",
+            "answer_retry_count": 0,
+            "conversation_id": None,
         }
     )
 
     answer = result["answer"]
-
-    context = "\n\n".join(
-        doc.page_content for doc in result["documents"]
-    )
-
+    context = "\n\n".join(doc.page_content for doc in result["documents"])
     verdict = evaluate_grounding(
         question=question,
         context=context,

@@ -11,10 +11,11 @@ def main():
             "question": question,
             "documents": [],
             "answer": "",
-            "context_relevance": "",
+            "context_relevance": "not_relevant",
             "rewrite_question_retry_count": 0,
-            "answer_verdict": "",
+            "answer_verdict": "unsupported",
             "answer_retry_count": 0,
+            "conversation_id": None,
         }
     )
 
@@ -31,8 +32,12 @@ def main():
             print(f"- {source}, page {page + 1}")
         else:
             print(f"- {source}")
-    print("*******************************************************")
-    print(result)        
+
+    print("\nGrounding verdict:")
+    print(result.get("answer_verdict"))
+
+    print("\nTotal retrieved documents:")
+    print(len(result["documents"]))
 
 
 if __name__ == "__main__":

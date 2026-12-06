@@ -1,24 +1,14 @@
-from langchain_groq import ChatGroq
-from langchain_core.prompts import ChatPromptTemplate
+from functools import lru_cache
+
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
-from rag.config import GROQ_API_KEY, GROQ_MODEL
+from rag.llm import get_groq_llm
 
-def get_llm():
-    """Initialize the Groq chat model with multi-key rotation and rate-limit fallback."""
-    try:
-        from app.core.groq_key_manager import get_groq_chat_model
-        return get_groq_chat_model(model=GROQ_MODEL, temperature=0)
-    except Exception:
-        return ChatGroq(
-            api_key=GROQ_API_KEY,
-            model=GROQ_MODEL,
-            temperature=0,
-        )
 
+@lru_cache(maxsize=1)
 def get_generation_chain():
-    """Create a chain that answers using retrieved context."""
-
+    """Create and cache a chain that answers using retrieved context."""
     prompt = ChatPromptTemplate.from_template(
         """\
 You are an expert research assistant. Your task is to answer the user's \
@@ -74,11 +64,16 @@ Answer:
 """
     )
 
-    return prompt | get_llm() | StrOutputParser()
+    return prompt | get_groq_llm(temperature=0) | StrOutputParser()
 
-def generate_answer(question:str,documents:list):
-    """
-    Generate an answer for the given question using retrieved documents.
-    """
+
+def generate_answer(question: str, documents: list) -> str:
+    """Generate an answer for the given question using retrieved documents."""
+    if not documents:
+        return (
+            "The available documents do not contain information "
+            "to answer this question."
+        )
+
     context = "\n\n".join(doc.page_content for doc in documents)
-    return get_generation_chain().invoke({"question":question,"context":context})
+    return get_generation_chain().invoke({"question": question, "context": context})

@@ -1,9 +1,8 @@
-
 from pathlib import Path
 
+from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.document_loaders import PyPDFLoader
 
 
 def load_pdf_documents(
@@ -12,7 +11,6 @@ def load_pdf_documents(
     conversation_id: str,
 ) -> list[Document]:
     """Load a PDF, preserve page metadata, and split it into chunks."""
-
     path = Path(file_path)
 
     if not path.is_file():
@@ -41,12 +39,15 @@ def load_pdf_documents(
             "Scanned PDFs may require OCR."
         )
 
+    clean_source_id = str(source_id).strip()
+    clean_conv_id = str(conversation_id).strip()
+
     for chunk in chunks:
         chunk.metadata.update(
             {
                 "source": path.name,
-                "source_id": source_id,
-                "conversation_id": conversation_id,
+                "source_id": clean_source_id,
+                "conversation_id": clean_conv_id,
                 "source_type": "pdf",
             }
         )

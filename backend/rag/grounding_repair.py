@@ -1,20 +1,11 @@
-from langchain_groq import ChatGroq
-from langchain_core.prompts import ChatPromptTemplate
+from functools import lru_cache
+
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
 
-from rag.config import GROQ_API_KEY, GROQ_MODEL
+from rag.llm import get_groq_llm
 
-try:
-    from app.core.groq_key_manager import get_groq_chat_model
-    repair_llm = get_groq_chat_model(model=GROQ_MODEL, temperature=0)
-except Exception:
-    repair_llm = ChatGroq(
-        api_key=GROQ_API_KEY,
-        model=GROQ_MODEL,
-        temperature=0,
-    )
-
-repair_prompt = ChatPromptTemplate.from_messages(
+_REPAIR_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
@@ -62,4 +53,24 @@ Write a corrected answer:""",
         ),
     ]
 )
-repair_chain = repair_prompt | repair_llm | StrOutputParser()
+
+
+@lru_cache(maxsize=1)
+def get_repair_chain():
+    """Build and cache the grounding-repair chain."""
+    return _REPAIR_PROMPT | get_groq_llm(temperature=0) | StrOutputParser()
+
+
+def repair_answer(question: str, context: str, previous_answer: str) -> str:
+    """Repair an unsupported answer using only the retrieved context."""
+    return (
+        get_repair_chain()
+        .invoke(
+            {
+                "question": question,
+                "context": context,
+                "previous_answer": previous_answer or "",
+            }
+        )
+        .strip()
+    )

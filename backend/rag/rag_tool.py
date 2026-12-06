@@ -1,10 +1,12 @@
-
 from functools import lru_cache
+import logging
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from rag.graph import build_rag_graph
-from langchain_core.runnables import RunnableConfig
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -21,7 +23,7 @@ def rag_tool(question: str, config: RunnableConfig) -> dict:
     transcripts that have been indexed for the current conversation or globally.
 
     Call this tool when the user's question requires information from their
-    private documents rather than general knowledge.  Formulate `question` as
+    private documents rather than general knowledge. Formulate `question` as
     a clear, self-contained search query with pronouns and references already
     resolved using conversation context.
 
@@ -42,7 +44,7 @@ def rag_tool(question: str, config: RunnableConfig) -> dict:
             "question": question,
             "documents": [],
             "answer": "",
-            "context_relevance": "irrelevant",
+            "context_relevance": "not_relevant",
             "rewrite_question_retry_count": 0,
             "answer_verdict": "unsupported",
             "answer_retry_count": 0,
@@ -52,7 +54,6 @@ def rag_tool(question: str, config: RunnableConfig) -> dict:
         result = app.invoke(initial_state)
 
         sources = []
-
         for doc in result.get("documents", []):
             source = doc.metadata.get("source", "unknown")
             page = doc.metadata.get("page")
@@ -68,6 +69,7 @@ def rag_tool(question: str, config: RunnableConfig) -> dict:
             "answer_verdict": result.get("answer_verdict", "unsupported"),
         }
     except Exception as exc:
+        logger.exception("RAG retrieval failed for question")
         return {
             "answer": f"Retrieval failed for indexed sources: {exc}",
             "sources": [],
