@@ -41,12 +41,26 @@ class Setting:
     # CORS configuration (comma-separated origins)
     CORS_ORIGINS = os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173",
+        "https://agentic-rag-lovat.vercel.app,http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173",
     ).strip()
+    FRONTEND_URL = os.getenv("FRONTEND_URL", "").strip()
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        origins: list[str] = []
+        for raw in [*self.CORS_ORIGINS.split(","), self.FRONTEND_URL]:
+            normalized = raw.strip().rstrip("/")
+            if normalized and normalized not in origins:
+                origins.append(normalized)
+        for default_origin in (
+            "https://agentic-rag-lovat.vercel.app",
+            "http://localhost:5173",
+            "http://localhost:3000",
+            "http://127.0.0.1:5173",
+        ):
+            if default_origin not in origins:
+                origins.append(default_origin)
+        return origins
     
     @property
     def groq_api_keys(self) -> list[str]:
