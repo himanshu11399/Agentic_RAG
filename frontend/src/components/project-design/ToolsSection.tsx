@@ -1,19 +1,10 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
-  Wrench,
-  ExternalLink,
-  ShieldAlert,
-  CheckCircle2,
-  Cpu,
   FileCode2,
-  Radio,
-  ArrowRight,
   Lock,
-  Search,
 } from "lucide-react";
 import {
   TOOLS_AND_INTEGRATIONS,
-  type ToolItem,
 } from "../../data/architectureData";
 
 export default function ToolsSection() {

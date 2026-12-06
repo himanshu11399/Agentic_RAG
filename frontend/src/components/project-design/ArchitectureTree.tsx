@@ -1,16 +1,12 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Play,
   RotateCcw,
   ZoomIn,
   ZoomOut,
-  Maximize2,
   Sparkles,
-  Layers,
   CheckCircle2,
-  AlertTriangle,
   RefreshCw,
-  ShieldCheck,
   Search,
   Cpu,
   ArrowDown,

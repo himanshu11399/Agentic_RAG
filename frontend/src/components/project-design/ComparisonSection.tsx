@@ -1,15 +1,10 @@
-import React from "react";
 import {
   ShieldCheck,
   Zap,
   RotateCcw,
-  Sparkles,
-  GitFork,
   Database,
   Lock,
   Layers,
-  CheckCircle2,
-  AlertTriangle,
 } from "lucide-react";
 import { COMPARISON_DATA } from "../../data/architectureData";
 

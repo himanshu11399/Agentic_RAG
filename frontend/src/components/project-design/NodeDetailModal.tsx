@@ -1,14 +1,11 @@
-import React from "react";
 import {
   X,
   FileCode2,
   Cpu,
   Layers,
-  ArrowRight,
   ShieldAlert,
   RotateCcw,
   CheckCircle2,
-  ExternalLink,
 } from "lucide-react";
 import type { ArchitectureNode } from "../../data/architectureData";
 

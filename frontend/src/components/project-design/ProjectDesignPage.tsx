@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
   ArrowLeft,
   Layers,
@@ -7,11 +7,7 @@ import {
   Workflow,
   HelpCircle,
   Sparkles,
-  ShieldCheck,
-  CheckCircle2,
-  ExternalLink,
   GitFork,
-  BookOpen,
 } from "lucide-react";
 import ArchitectureTree from "./ArchitectureTree";
 import NodeDetailModal from "./NodeDetailModal";
@@ -20,9 +16,9 @@ import ToolsSection from "./ToolsSection";
 import WorkflowPipeline from "./WorkflowPipeline";
 import ComparisonSection from "./ComparisonSection";
 import {
+  ARCHITECTURE_NODES,
   VERIFIED_METRICS,
   type ArchitectureNode,
-  type TechnologyItem,
 } from "../../data/architectureData";
 import "./ProjectDesign.css";
 
@@ -210,8 +206,8 @@ export default function ProjectDesignPage({ onBackToChat }: ProjectDesignPagePro
            ================================================================= */}
         <TechStackSection onSelectTech={(tech) => {
           // If user clicks a tech, find a matching node or display info
-          const matchingNode = ARCHITECTURE_NODES.find((n) =>
-            n.technologies.some((t) => t.toLowerCase().includes(tech.name.toLowerCase()))
+          const matchingNode = ARCHITECTURE_NODES.find((n: ArchitectureNode) =>
+            n.technologies.some((t: string) => t.toLowerCase().includes(tech.name.toLowerCase()))
           );
           if (matchingNode) setSelectedNode(matchingNode);
         }} />

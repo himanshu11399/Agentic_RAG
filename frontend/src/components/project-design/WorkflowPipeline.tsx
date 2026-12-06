@@ -1,16 +1,9 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
-  ArrowRight,
-  CheckCircle2,
   FileCode2,
-  Layers,
-  ChevronRight,
-  Clock,
-  Sparkles,
 } from "lucide-react";
 import {
   WORKFLOW_STAGES,
-  type WorkflowStage,
 } from "../../data/architectureData";
 
 export default function WorkflowPipeline() {

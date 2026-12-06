@@ -1,10 +1,8 @@
-import React, { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Search,
-  Filter,
   CheckCircle2,
   FileCode2,
-  ExternalLink,
   Boxes,
   Network,
   Zap,
@@ -27,7 +25,7 @@ interface TechStackSectionProps {
   onSelectTech?: (tech: TechnologyItem) => void;
 }
 
-const ICON_MAP: Record<string, React.ReactNode> = {
+const ICON_MAP: Record<string, ReactNode> = {
   Network: <Network size={20} className="text-indigo" />,
   Boxes: <Boxes size={20} className="text-blue" />,
   Zap: <Zap size={20} className="text-amber" />,
