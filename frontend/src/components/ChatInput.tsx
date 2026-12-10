@@ -8,6 +8,7 @@ import {
 import {
   ArrowUp,
   LoaderCircle,
+  Lock,
   PlusCircle,
   Video,
   FileText,
@@ -20,6 +21,12 @@ interface ChatInputProps {
   canAttachSources?: boolean;
   onAddYouTubeUrl?: (url: string) => Promise<void>;
   onUploadPdf?: (file: File) => Promise<void>;
+  isMessageLimitReached?: boolean;
+  isFileLimitReached?: boolean;
+  filesUploaded?: number;
+  fileLimit?: number;
+  isAuthorized?: boolean;
+  onOpenAccessModal?: (reason: "manual" | "message_limit" | "file_limit") => void;
 }
 
 const MAX_LENGTH = 10_000;
@@ -30,6 +37,12 @@ export default function ChatInput({
   canAttachSources = false,
   onAddYouTubeUrl,
   onUploadPdf,
+  isMessageLimitReached = false,
+  isFileLimitReached = false,
+  filesUploaded = 0,
+  fileLimit = 1,
+  isAuthorized = false,
+  onOpenAccessModal,
 }: ChatInputProps) {
   const [showAttachments, setShowAttachments] = useState(false);
   const [activeTab, setActiveTab] = useState<"url" | "document">("url");
@@ -72,7 +85,9 @@ export default function ChatInput({
     };
   }, [showAttachments]);
 
-  const canSend = message.trim().length > 0 && !isLoading;
+  const canSend =
+    message.trim().length > 0 && !isLoading && !isMessageLimitReached;
+  const isPdfUploadLocked = !isAuthorized && isFileLimitReached;
 
   function resizeTextarea() {
     const textarea = textareaRef.current;
@@ -93,7 +108,7 @@ export default function ChatInput({
 
     const trimmedMessage = message.trim();
 
-    if (!trimmedMessage || isLoading) return;
+    if (!trimmedMessage || isLoading || isMessageLimitReached) return;
 
     onSend(trimmedMessage);
     setMessage("");
@@ -138,6 +153,14 @@ export default function ChatInput({
   }
 
   async function handleUploadPdf() {
+    if (isPdfUploadLocked) {
+      setSourceError(
+        `Standard plan allows ${fileLimit} free file upload. Enter an access code to upload more.`,
+      );
+      onOpenAccessModal?.("file_limit");
+      return;
+    }
+
     if (!selectedPdf || isAddingSource || !onUploadPdf) return;
 
     setIsAddingSource(true);
@@ -268,75 +291,100 @@ export default function ChatInput({
                 <p className="attachment-doc-title">Upload a PDF document</p>
 
                 <span className="attachment-doc-desc">
-                  Select a PDF up to 20 MB. Its contents will be indexed for
-                  this conversation.
+                  {isAuthorized
+                    ? "Authorized Access: Unlimited PDF uploads enabled (up to 20 MB per file)."
+                    : `Standard plan: ${Math.min(filesUploaded, fileLimit)}/${fileLimit} free file upload used (up to 20 MB).`}
                 </span>
 
-                <input
-                  ref={pdfInputRef}
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  hidden
-                  onChange={(event) => {
-                    const file = event.target.files?.[0] ?? null;
+                {isPdfUploadLocked ? (
+                  <div className="attachment-limit-locked">
+                    <div className="attachment-limit-locked-msg">
+                      <Lock size={14} />
+                      <span>
+                        Free upload limit reached ({fileLimit}/{fileLimit} file
+                        used).
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="attachment-submit-btn"
+                      onClick={() => {
+                        setShowAttachments(false);
+                        onOpenAccessModal?.("file_limit");
+                      }}
+                    >
+                      Unlock Unlimited Uploads
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      ref={pdfInputRef}
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      hidden
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] ?? null;
 
-                    setSourceError("");
-                    setSourceSuccess("");
+                        setSourceError("");
+                        setSourceSuccess("");
 
-                    if (!file) {
-                      setSelectedPdf(null);
-                      return;
-                    }
+                        if (!file) {
+                          setSelectedPdf(null);
+                          return;
+                        }
 
-                    if (!file.name.toLowerCase().endsWith(".pdf")) {
-                      setSelectedPdf(null);
-                      setSourceError("Please select a PDF file.");
-                      event.target.value = "";
-                      return;
-                    }
+                        if (!file.name.toLowerCase().endsWith(".pdf")) {
+                          setSelectedPdf(null);
+                          setSourceError("Please select a PDF file.");
+                          event.target.value = "";
+                          return;
+                        }
 
-                    if (file.size > 20 * 1024 * 1024) {
-                      setSelectedPdf(null);
-                      setSourceError("PDF file size must not exceed 20 MB.");
-                      event.target.value = "";
-                      return;
-                    }
+                        if (file.size > 20 * 1024 * 1024) {
+                          setSelectedPdf(null);
+                          setSourceError("PDF file size must not exceed 20 MB.");
+                          event.target.value = "";
+                          return;
+                        }
 
-                    setSelectedPdf(file);
-                  }}
-                  disabled={isAddingSource}
-                />
+                        setSelectedPdf(file);
+                      }}
+                      disabled={isAddingSource}
+                    />
 
-                <button
-                  type="button"
-                  className="attachment-submit-btn"
-                  onClick={() => pdfInputRef.current?.click()}
-                  disabled={isAddingSource}
-                >
-                  Choose PDF
-                </button>
+                    <button
+                      type="button"
+                      className="attachment-submit-btn"
+                      onClick={() => pdfInputRef.current?.click()}
+                      disabled={isAddingSource}
+                    >
+                      Choose PDF
+                    </button>
 
-                {selectedPdf && (
-                  <p className="attachment-doc-desc">
-                    Selected: {selectedPdf.name}
-                  </p>
+                    {selectedPdf && (
+                      <p className="attachment-doc-desc">
+                        Selected: {selectedPdf.name}
+                      </p>
+                    )}
+
+                    <button
+                      type="button"
+                      className="attachment-submit-btn"
+                      onClick={() => void handleUploadPdf()}
+                      disabled={!selectedPdf || isAddingSource || !onUploadPdf}
+                    >
+                      {isAddingSource ? (
+                        <>
+                          <LoaderCircle className="spin" size={13} />
+                          <span>Uploading and indexing...</span>
+                        </>
+                      ) : (
+                        "Upload and index"
+                      )}
+                    </button>
+                  </>
                 )}
-
-                <button
-                  type="button"
-                  className="attachment-submit-btn"
-                  onClick={() => void handleUploadPdf()}
-                  disabled={!selectedPdf || isAddingSource || !onUploadPdf}
-                >
-                  {isAddingSource ? (
-                    <>
-                      <LoaderCircle className="spin" size={13} />
-                      <span>Uploading and indexing...</span>
-                    </>
-                  ) : (
-                    "Upload and index"
-                  )}
-                </button>
               </div>
 
               {sourceError && (
@@ -358,11 +406,15 @@ export default function ChatInput({
       <textarea
         ref={textareaRef}
         aria-label="Message your AI assistant"
-        placeholder="Type '/' for commands"
+        placeholder={
+          isMessageLimitReached
+            ? "Message limit reached — Unlock Full Access to continue"
+            : "Type '/' for commands"
+        }
         value={message}
         onChange={(event) => handleChange(event.target.value)}
         onKeyDown={handleKeyDown}
-        disabled={isLoading}
+        disabled={isLoading || isMessageLimitReached}
         maxLength={MAX_LENGTH}
         rows={1}
       />

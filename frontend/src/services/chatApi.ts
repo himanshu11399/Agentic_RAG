@@ -1,6 +1,19 @@
 const rawBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000").trim();
 const API_BASE_URL = rawBaseUrl.endsWith("/") ? rawBaseUrl.slice(0, -1) : rawBaseUrl;
 
+export type AccessTier = "standard" | "authorized";
+
+export interface AccessStatus {
+  tier: AccessTier;
+  isAuthorized: boolean;
+  messagesUsed: number;
+  messageLimit: number;
+  remainingMessages: number | null;
+  filesUploaded: number;
+  fileLimit: number;
+  remainingFiles: number | null;
+}
+
 export interface ChatHistoryItem {
   role: "user" | "assistant";
   content: string;
@@ -11,6 +24,7 @@ export interface ChatResponse {
   conversation_id: string;
   download_url?: string | null;
   download_filename?: string | null;
+  accessStatus?: AccessStatus;
 }
 
 export interface ConversationSummary {
@@ -42,6 +56,7 @@ export interface ConversationSource {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+  accessStatus?: AccessStatus;
 }
 
 export async function listConversationSources(
@@ -128,12 +143,100 @@ export async function addYouTubeSource(
 
 export class ChatApiError extends Error {
   public readonly status?: number;
+  public readonly code?: string;
+  public readonly accessStatus?: AccessStatus;
 
-  constructor(message: string, status?: number) {
+  constructor(
+    message: string,
+    status?: number,
+    code?: string,
+    accessStatus?: AccessStatus,
+  ) {
     super(message);
     this.name = "ChatApiError";
     this.status = status;
+    this.code = code;
+    this.accessStatus = accessStatus;
   }
+}
+
+export async function getAccessStatus(
+  getToken: () => Promise<string | null>,
+): Promise<AccessStatus> {
+  const token = await getToken();
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch("/api/access/status", {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch {
+    throw new ChatApiError("Unable to verify your access status.");
+  }
+
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ChatApiError(
+      typeof body?.detail === "string"
+        ? body.detail
+        : `Failed to check access status (${response.status}).`,
+      response.status,
+      typeof body?.code === "string" ? body.code : undefined,
+    );
+  }
+
+  return body as AccessStatus;
+}
+
+export async function verifySecurityCode(
+  code: string,
+  getToken: () => Promise<string | null>,
+): Promise<AccessStatus> {
+  const token = await getToken();
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch("/api/access/verify", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ code }),
+    });
+  } catch {
+    throw new ChatApiError("Unable to reach verification service.");
+  }
+
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ChatApiError(
+      typeof body?.detail === "string"
+        ? body.detail
+        : `Verification failed (${response.status}).`,
+      response.status,
+      typeof body?.code === "string" ? body.code : undefined,
+    );
+  }
+
+  return body.accessStatus as AccessStatus;
 }
 
 export async function sendMessage(
@@ -165,8 +268,9 @@ export async function sendMessage(
   let response: Response;
 
   try {
-    response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
+    response = await fetch("/api/chat", {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -196,7 +300,12 @@ export async function sendMessage(
         ? errorBody.detail
         : `The server returned an error (${response.status}).`;
 
-    throw new ChatApiError(detail, response.status);
+    throw new ChatApiError(
+      detail,
+      response.status,
+      typeof errorBody?.code === "string" ? errorBody.code : undefined,
+      errorBody?.accessStatus as AccessStatus | undefined,
+    );
   }
 
   let data: ChatResponse;
@@ -551,9 +660,10 @@ export async function uploadPdfSource(
 
   try {
     response = await fetch(
-      `${API_BASE_URL}/api/v1/conversations/${encodeURIComponent(conversationId)}/sources/pdf`,
+      `/api/upload-pdf?conversation_id=${encodeURIComponent(conversationId)}`,
       {
         method: "POST",
+        credentials: "include",
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -561,16 +671,19 @@ export async function uploadPdfSource(
       },
     );
   } catch {
-    throw new Error("Unable to connect to the backend.");
+    throw new ChatApiError("Unable to connect to the backend.");
   }
 
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
-    throw new Error(
+    throw new ChatApiError(
       typeof data?.detail === "string"
         ? data.detail
         : `PDF upload failed (${response.status}).`,
+      response.status,
+      typeof data?.code === "string" ? data.code : undefined,
+      data?.accessStatus as AccessStatus | undefined,
     );
   }
 

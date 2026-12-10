@@ -7,9 +7,29 @@ import {
   listConversations,
   getConversationMessages,
   listConversationSources,
+  getAccessStatus,
 } from "../services/chatApi";
 
 vi.mock("../services/chatApi", () => ({
+  ChatApiError: class ChatApiError extends Error {
+    status?: number;
+    code?: string;
+    accessStatus?: unknown;
+    constructor(
+      message: string,
+      status?: number,
+      code?: string,
+      accessStatus?: unknown,
+    ) {
+      super(message);
+      this.name = "ChatApiError";
+      this.status = status;
+      this.code = code;
+      this.accessStatus = accessStatus;
+    }
+  },
+  getAccessStatus: vi.fn(),
+  verifySecurityCode: vi.fn(),
   sendMessage: vi.fn(),
   listConversations: vi.fn(),
   getConversationMessages: vi.fn(),
@@ -19,6 +39,8 @@ vi.mock("../services/chatApi", () => ({
   listConversationSources: vi.fn().mockResolvedValue([]),
   addYouTubeSource: vi.fn(),
   processYouTubeSource: vi.fn().mockResolvedValue({ status: "ready" }),
+  uploadPdfSource: vi.fn(),
+  downloadFile: vi.fn(),
 }));
 
 const mockGetToken = vi.fn().mockResolvedValue("test-token");
@@ -44,6 +66,7 @@ const mockedSendMessage = vi.mocked(sendMessage);
 const mockedListConversations = vi.mocked(listConversations);
 const mockedGetConversationMessages = vi.mocked(getConversationMessages);
 const mockedListConversationSources = vi.mocked(listConversationSources);
+const mockedGetAccessStatus = vi.mocked(getAccessStatus);
 
 async function renderApp() {
   render(<App />);
@@ -65,6 +88,16 @@ describe("Topbar UI Interactive Actions", () => {
     mockedListConversations.mockResolvedValue([]);
     mockedGetConversationMessages.mockResolvedValue([]);
     mockedListConversationSources.mockResolvedValue([]);
+    mockedGetAccessStatus.mockResolvedValue({
+      tier: "standard",
+      isAuthorized: false,
+      messagesUsed: 0,
+      messageLimit: 10,
+      remainingMessages: 10,
+      filesUploaded: 0,
+      fileLimit: 1,
+      remainingFiles: 1,
+    });
     Element.prototype.scrollIntoView = vi.fn();
     window.print = vi.fn();
   });

@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Bookmark,
   CheckCircle2,
   ChevronLeft,
   History,
+  KeyRound,
+  Lock,
   Menu,
   Moon,
   Plus,
   Printer,
   Share2,
+  ShieldCheck,
   Sparkles,
   Sun,
   GitFork,
@@ -16,8 +20,10 @@ import {
 
 import {
   addYouTubeSource,
+  ChatApiError,
   createConversation as createServerConversation,
   deleteConversation,
+  getAccessStatus,
   getConversationMessages,
   listConversations,
   listConversationSources,
@@ -25,12 +31,14 @@ import {
   renameConversation,
   sendMessage,
   uploadPdfSource,
+  verifySecurityCode,
   downloadFile,
 } from "./services/chatApi";
-import type { ConversationSource } from "./services/chatApi";
+import type { AccessStatus, ConversationSource } from "./services/chatApi";
 
 import { useAuth, useUser, UserButton } from "@clerk/react";
 import AuthScreen from "./components/AuthScreen";
+import ChatSecurityCode, { type UnlockReason } from "./components/ChatSecurityCode";
 import ProjectDesignPage from "./components/project-design/ProjectDesignPage";
 
 import ChatMessage from "./components/ChatMessage";
@@ -43,6 +51,17 @@ import type { Conversation } from "./types/conversation";
 import "./App.css";
 
 const REQUEST_TIMEOUT_MS = 60_000;
+
+const DEFAULT_ACCESS_STATUS: AccessStatus = {
+  tier: "standard",
+  isAuthorized: false,
+  messagesUsed: 0,
+  messageLimit: 10,
+  remainingMessages: 10,
+  filesUploaded: 0,
+  fileLimit: 1,
+  remainingFiles: 1,
+};
 
 function createConversation(): Conversation {
   const now = Date.now();
@@ -84,6 +103,12 @@ export default function App() {
     string | null
   >(null);
   const [error, setError] = useState("");
+  const [accessStatus, setAccessStatus] = useState<AccessStatus>(
+    DEFAULT_ACCESS_STATUS,
+  );
+  const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
+  const [unlockReason, setUnlockReason] = useState<UnlockReason>("manual");
+  const hasAutoPromptedLimitRef = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? (window.matchMedia("(min-width: 768px)")?.matches ?? false)
@@ -306,6 +331,10 @@ export default function App() {
     );
 
     const history = updatedMessages.slice(0, messageIndex).slice(-20);
+    if (isMessageLimitReached) {
+      openAccessModal("message_limit");
+      return;
+    }
     await requestReply(activeConversationId, newContent, history);
   }
 
@@ -327,8 +356,44 @@ export default function App() {
     setLoadingConversationId(null);
     setError("");
     setIsConversationsLoaded(false);
+    setAccessStatus(DEFAULT_ACCESS_STATUS);
+    setIsAccessModalOpen(false);
+    setUnlockReason("manual");
+    hasAutoPromptedLimitRef.current = false;
     loadedMessagesRef.current.clear();
   }, [isLoaded, userId]);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn) return;
+
+    let cancelled = false;
+
+    async function loadAccessStatus() {
+      try {
+        const status = await getAccessStatus(getToken);
+        if (!cancelled && status) {
+          setAccessStatus(status);
+          if (
+            !status.isAuthorized &&
+            status.messagesUsed >= status.messageLimit &&
+            !hasAutoPromptedLimitRef.current
+          ) {
+            hasAutoPromptedLimitRef.current = true;
+            setUnlockReason("message_limit");
+            setIsAccessModalOpen(true);
+          }
+        }
+      } catch {
+        // Keep safe default state if access status check fails transiently.
+      }
+    }
+
+    void loadAccessStatus();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoaded, isSignedIn, userId, getToken]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn) {
@@ -396,6 +461,28 @@ export default function App() {
   const messages: Message[] = activeConversation?.messages ?? [];
   const isCurrentConversationLoading =
     isLoading && loadingConversationId === activeConversationId;
+
+  const isAuthorized = accessStatus.isAuthorized;
+  const isMessageLimitReached =
+    !isAuthorized && accessStatus.messagesUsed >= accessStatus.messageLimit;
+  const isFileLimitReached =
+    !isAuthorized && accessStatus.filesUploaded >= accessStatus.fileLimit;
+  const remainingMessages = isAuthorized
+    ? null
+    : Math.max(0, accessStatus.messageLimit - accessStatus.messagesUsed);
+
+  function openAccessModal(reason: UnlockReason = "manual") {
+    setUnlockReason(reason);
+    setIsAccessModalOpen(true);
+  }
+
+  async function handleVerifyAccessCode(code: string) {
+    const updatedStatus = await verifySecurityCode(code, getToken);
+    setAccessStatus(updatedStatus);
+    hasAutoPromptedLimitRef.current = false;
+    setError("");
+    showToast("Authorized Access unlocked!", "success");
+  }
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -546,6 +633,18 @@ export default function App() {
         }),
       );
 
+      if (data.accessStatus) {
+        setAccessStatus(data.accessStatus);
+        if (
+          !data.accessStatus.isAuthorized &&
+          data.accessStatus.messagesUsed >= data.accessStatus.messageLimit
+        ) {
+          hasAutoPromptedLimitRef.current = true;
+          setUnlockReason("message_limit");
+          setIsAccessModalOpen(true);
+        }
+      }
+
       if (data.download_url) {
         try {
           await downloadFile(
@@ -565,6 +664,14 @@ export default function App() {
     } catch (err) {
       if (controller.signal.aborted) {
         setError("The request timed out or was cancelled. Please try again.");
+      } else if (err instanceof ChatApiError && err.code === "MESSAGE_LIMIT_REACHED") {
+        if (err.accessStatus) {
+          setAccessStatus(err.accessStatus);
+        }
+        setError(err.message);
+        hasAutoPromptedLimitRef.current = true;
+        setUnlockReason("message_limit");
+        setIsAccessModalOpen(true);
       } else {
         setError(
           err instanceof Error
@@ -613,6 +720,11 @@ export default function App() {
   }
 
   async function handleSend(messageText: string) {
+    if (isMessageLimitReached) {
+      openAccessModal("message_limit");
+      return;
+    }
+
     let targetConversationId = activeConversationId;
     let isBrandNewChat = false;
 
@@ -750,6 +862,13 @@ export default function App() {
   }
 
   async function handleUploadPdf(file: File) {
+    if (isFileLimitReached) {
+      openAccessModal("file_limit");
+      throw new Error(
+        `Free file upload limit reached (${accessStatus.fileLimit} file max). Enter a security code to unlock unlimited uploads.`,
+      );
+    }
+
     const conversationId = activeConversation?.backendId;
 
     if (!conversationId) {
@@ -759,7 +878,10 @@ export default function App() {
     }
 
     try {
-      await uploadPdfSource(conversationId, file, getToken);
+      const uploadedSource = await uploadPdfSource(conversationId, file, getToken);
+      if (uploadedSource.accessStatus) {
+        setAccessStatus(uploadedSource.accessStatus);
+      }
       const updatedSources = await listConversationSources(
         conversationId,
         getToken,
@@ -769,6 +891,13 @@ export default function App() {
         setSources(updatedSources);
       }
     } catch (error) {
+      if (error instanceof ChatApiError && error.code === "FILE_LIMIT_REACHED") {
+        if (error.accessStatus) {
+          setAccessStatus(error.accessStatus);
+        }
+        openAccessModal("file_limit");
+      }
+
       // Refresh the source list in case registration succeeded
       // but processing failed.
       try {
@@ -794,6 +923,10 @@ export default function App() {
 
   async function retryLastMessage() {
     if (!activeConversationId || isLoading) return;
+    if (isMessageLimitReached) {
+      openAccessModal("message_limit");
+      return;
+    }
 
     const conversation = conversations.find(
       (item) => item.id === activeConversationId,
@@ -1089,6 +1222,50 @@ export default function App() {
               <Share2 size={15} />
             </button>
 
+            {/* Two-Tier Usage / Access Status Indicator */}
+            <button
+              type="button"
+              className={`access-tier-pill ${
+                isAuthorized
+                  ? "authorized"
+                  : isMessageLimitReached
+                    ? "locked"
+                    : remainingMessages !== null && remainingMessages <= 2
+                      ? "warning"
+                      : "standard"
+              }`}
+              onClick={() =>
+                openAccessModal(
+                  isMessageLimitReached ? "message_limit" : "manual",
+                )
+              }
+              aria-label={
+                isAuthorized
+                  ? "Authorized Access active"
+                  : `${accessStatus.messagesUsed} of ${accessStatus.messageLimit} messages used. Unlock full access`
+              }
+              title={
+                isAuthorized
+                  ? "Authorized Access: Unlimited usage (provider limits apply)"
+                  : "Click to enter Chat Security Code and unlock unlimited access"
+              }
+            >
+              {isAuthorized ? (
+                <>
+                  <ShieldCheck size={14} />
+                  <span>Authorized Access</span>
+                </>
+              ) : (
+                <>
+                  <KeyRound size={13} />
+                  <span>
+                    {accessStatus.messagesUsed}/{accessStatus.messageLimit}{" "}
+                    messages used
+                  </span>
+                </>
+              )}
+            </button>
+
             {/* Project Design Architecture View */}
             <button
               type="button"
@@ -1147,7 +1324,7 @@ export default function App() {
                     key={suggestion}
                     className="welcome-card"
                     onClick={() => void handleSend(suggestion)}
-                    disabled={isLoading}
+                    disabled={isLoading || isMessageLimitReached}
                   >
                     {suggestion}
                   </button>
@@ -1220,12 +1397,60 @@ export default function App() {
                 ))}
               </div>
             )}
+            {!isAuthorized &&
+              remainingMessages !== null &&
+              remainingMessages > 0 &&
+              remainingMessages <= 2 && (
+                <div className="usage-limit-banner warning" role="status">
+                  <div className="usage-limit-banner-text">
+                    <AlertTriangle size={15} />
+                    <span>
+                      {remainingMessages === 2
+                        ? "2 messages remaining on your Standard plan."
+                        : "1 message remaining on your Standard plan."}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="usage-unlock-inline-btn"
+                    onClick={() => openAccessModal("manual")}
+                  >
+                    Unlock Full Access
+                  </button>
+                </div>
+              )}
+
+            {isMessageLimitReached && (
+              <div className="usage-limit-banner locked" role="status">
+                <div className="usage-limit-banner-text">
+                  <Lock size={15} />
+                  <span>
+                    Standard limit reached ({accessStatus.messagesUsed}/
+                    {accessStatus.messageLimit} messages used).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="usage-unlock-inline-btn locked"
+                  onClick={() => openAccessModal("message_limit")}
+                >
+                  Unlock Full Access
+                </button>
+              </div>
+            )}
+
             <ChatInput
               onSend={(message) => void handleSend(message)}
               isLoading={isLoading}
               canAttachSources={Boolean(activeConversation?.backendId)}
               onAddYouTubeUrl={handleAddYouTubeUrl}
               onUploadPdf={handleUploadPdf}
+              isMessageLimitReached={isMessageLimitReached}
+              isFileLimitReached={isFileLimitReached}
+              filesUploaded={accessStatus.filesUploaded}
+              fileLimit={accessStatus.fileLimit}
+              isAuthorized={isAuthorized}
+              onOpenAccessModal={openAccessModal}
             />
           </div>
         </footer>
@@ -1249,6 +1474,17 @@ export default function App() {
           onCopyLink={handleCopyLink}
           onCopyTranscript={handleCopyTranscript}
           onExportMarkdown={handleExportMarkdown}
+        />
+
+        {/* Unlock Full Access Security Code Modal */}
+        <ChatSecurityCode
+          isOpen={isAccessModalOpen}
+          onClose={() => setIsAccessModalOpen(false)}
+          onVerifyCode={handleVerifyAccessCode}
+          reason={unlockReason}
+          messageLimit={accessStatus.messageLimit}
+          fileLimit={accessStatus.fileLimit}
+          isAuthorized={isAuthorized}
         />
       </main>
     </div>

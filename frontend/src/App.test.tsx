@@ -10,11 +10,31 @@ import {
   renameConversation,
   deleteConversation,
   listConversationSources,
+  getAccessStatus,
 } from "./services/chatApi";
 
 import App from "./App";
 
 vi.mock("./services/chatApi", () => ({
+  ChatApiError: class ChatApiError extends Error {
+    status?: number;
+    code?: string;
+    accessStatus?: unknown;
+    constructor(
+      message: string,
+      status?: number,
+      code?: string,
+      accessStatus?: unknown,
+    ) {
+      super(message);
+      this.name = "ChatApiError";
+      this.status = status;
+      this.code = code;
+      this.accessStatus = accessStatus;
+    }
+  },
+  getAccessStatus: vi.fn(),
+  verifySecurityCode: vi.fn(),
   sendMessage: vi.fn(),
   listConversations: vi.fn(),
   getConversationMessages: vi.fn(),
@@ -24,6 +44,8 @@ vi.mock("./services/chatApi", () => ({
   listConversationSources: vi.fn().mockResolvedValue([]),
   addYouTubeSource: vi.fn(),
   processYouTubeSource: vi.fn().mockResolvedValue({ status: "ready" }),
+  uploadPdfSource: vi.fn(),
+  downloadFile: vi.fn(),
 }));
 
 const mockGetToken = vi.fn().mockResolvedValue("test-token");
@@ -52,6 +74,7 @@ const mockedCreateConversation = vi.mocked(createConversation);
 const mockedRenameConversation = vi.mocked(renameConversation);
 const mockedDeleteConversation = vi.mocked(deleteConversation);
 const mockedListConversationSources = vi.mocked(listConversationSources);
+const mockedGetAccessStatus = vi.mocked(getAccessStatus);
 
 async function renderApp() {
   render(<App />);
@@ -76,6 +99,16 @@ describe("App chat flow", () => {
     mockedListConversations.mockResolvedValue([]);
     mockedGetConversationMessages.mockResolvedValue([]);
     mockedListConversationSources.mockResolvedValue([]);
+    mockedGetAccessStatus.mockResolvedValue({
+      tier: "standard",
+      isAuthorized: false,
+      messagesUsed: 0,
+      messageLimit: 10,
+      remainingMessages: 10,
+      filesUploaded: 0,
+      fileLimit: 1,
+      remainingFiles: 1,
+    });
 
     mockedCreateConversation.mockResolvedValue({
       id: "test-conversation-1",
