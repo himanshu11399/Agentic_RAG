@@ -8,6 +8,7 @@ import {
   getConversationMessages,
   listConversationSources,
   getAccessStatus,
+  getServerHealth,
 } from "../services/chatApi";
 
 vi.mock("../services/chatApi", () => ({
@@ -28,6 +29,8 @@ vi.mock("../services/chatApi", () => ({
       this.accessStatus = accessStatus;
     }
   },
+  getServerHealth: vi.fn(),
+  wakeUpServer: vi.fn(),
   getAccessStatus: vi.fn(),
   verifySecurityCode: vi.fn(),
   sendMessage: vi.fn(),
@@ -67,6 +70,7 @@ const mockedListConversations = vi.mocked(listConversations);
 const mockedGetConversationMessages = vi.mocked(getConversationMessages);
 const mockedListConversationSources = vi.mocked(listConversationSources);
 const mockedGetAccessStatus = vi.mocked(getAccessStatus);
+const mockedGetServerHealth = vi.mocked(getServerHealth);
 
 async function renderApp() {
   render(<App />);
@@ -88,6 +92,10 @@ describe("Topbar UI Interactive Actions", () => {
     mockedListConversations.mockResolvedValue([]);
     mockedGetConversationMessages.mockResolvedValue([]);
     mockedListConversationSources.mockResolvedValue([]);
+    mockedGetServerHealth.mockResolvedValue({
+      status: "online",
+      wakeAttempted: false,
+    });
     mockedGetAccessStatus.mockResolvedValue({
       tier: "standard",
       isAuthorized: false,

@@ -13,6 +13,8 @@ const API_ROUTE_MAP: Record<string, string> = {
   "/api/access/verify": "/api/access/verify.ts",
   "/api/chat": "/api/chat.ts",
   "/api/upload-pdf": "/api/upload-pdf.ts",
+  "/api/server/health": "/api/server/health.ts",
+  "/api/server/wake": "/api/server/wake.ts",
 };
 
 function devApiPlugin(): Plugin {

@@ -6,6 +6,7 @@ import App from "../App";
 import {
   ChatApiError,
   getAccessStatus,
+  getServerHealth,
   listConversations,
   listConversationSources,
   getConversationMessages,
@@ -57,6 +58,8 @@ vi.mock("../services/chatApi", () => ({
     }
   },
   getAccessStatus: vi.fn(),
+  getServerHealth: vi.fn(),
+  wakeUpServer: vi.fn(),
   verifySecurityCode: vi.fn(),
   sendMessage: vi.fn(),
   listConversations: vi.fn(),
@@ -72,6 +75,7 @@ vi.mock("../services/chatApi", () => ({
 }));
 
 const mockedGetAccessStatus = vi.mocked(getAccessStatus);
+const mockedGetServerHealth = vi.mocked(getServerHealth);
 const mockedVerifySecurityCode = vi.mocked(verifySecurityCode);
 const mockedListConversations = vi.mocked(listConversations);
 const mockedGetConversationMessages = vi.mocked(getConversationMessages);
@@ -88,6 +92,10 @@ describe("Two-Tier Chat Access Control", () => {
     mockedListConversations.mockResolvedValue([]);
     mockedGetConversationMessages.mockResolvedValue([]);
     mockedListConversationSources.mockResolvedValue([]);
+    mockedGetServerHealth.mockResolvedValue({
+      status: "online",
+      wakeAttempted: false,
+    });
     Element.prototype.scrollIntoView = vi.fn();
   });
 
@@ -310,6 +318,10 @@ describe("Two-Tier Chat Access Control", () => {
       filesUploaded: 1,
       fileLimit: 1,
       remainingFiles: null,
+    });
+    mockedGetServerHealth.mockResolvedValueOnce({
+      status: "online",
+      wakeAttempted: false,
     });
 
     render(<App />);

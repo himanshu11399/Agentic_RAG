@@ -27,8 +27,16 @@ interface UsageCookiePayload {
   exp: number;
 }
 
-interface VerifiedUser {
+interface WakeCookiePayload {
+  sub: string;
+  sid: string;
+  wakeAttempted: true;
+  exp: number;
+}
+
+export interface VerifiedUser {
   userId: string;
+  sessionId: string;
   token: string;
 }
 
@@ -40,13 +48,16 @@ interface JsonWebKeyWithMeta extends crypto.JsonWebKey {
 
 const AUTH_COOKIE_NAME = "rag_access_auth";
 const USAGE_COOKIE_NAME = "rag_access_usage";
+const WAKE_COOKIE_NAME = "rag_server_wake";
 const AUTH_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 const USAGE_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const WAKE_TTL_SECONDS = 60 * 60 * 24; // 1 day (scoped to Clerk sid)
 const JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const CODE_ATTEMPT_WINDOW_MS = 60 * 1000;
 const MAX_FAILED_CODE_ATTEMPTS = 5;
 
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
+const wakeAttemptedSessions = new Set<string>();
 
 let cachedJwks: {
   url: string;
@@ -187,6 +198,7 @@ export async function verifyClerkRequest(
   const header = parseBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
   const claims = parseBase64UrlJson<{
     sub?: unknown;
+    sid?: unknown;
     iss?: unknown;
     exp?: unknown;
     nbf?: unknown;
@@ -264,8 +276,12 @@ export async function verifyClerkRequest(
     return null;
   }
 
+  const sessionId =
+    typeof claims.sid === "string" && claims.sid ? claims.sid : claims.sub;
+
   return {
     userId: claims.sub,
+    sessionId,
     token,
   };
 }
@@ -432,6 +448,44 @@ export function readUsageCookieForUser(
     messagesUsed: Math.max(0, Math.floor(usage.messagesUsed || 0)),
     filesUploaded: Math.max(0, Math.floor(usage.filesUploaded || 0)),
   };
+}
+
+export function buildWakeCookie(
+  req: IncomingMessage,
+  userId: string,
+  sessionId: string,
+): string {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const secure = isSecureRequest(req);
+  wakeAttemptedSessions.add(`${userId}:${sessionId}`);
+
+  const wakeToken = signCookieValue<WakeCookiePayload>({
+    sub: userId,
+    sid: sessionId,
+    wakeAttempted: true,
+    exp: nowSeconds + WAKE_TTL_SECONDS,
+  });
+
+  return formatCookie(WAKE_COOKIE_NAME, wakeToken, WAKE_TTL_SECONDS, secure);
+}
+
+export function hasWakeAttemptInSession(
+  req: IncomingMessage,
+  userId: string,
+  sessionId: string,
+): boolean {
+  if (wakeAttemptedSessions.has(`${userId}:${sessionId}`)) {
+    return true;
+  }
+
+  const cookies = parseCookies(req);
+  const wake = verifyCookieValue<WakeCookiePayload>(cookies[WAKE_COOKIE_NAME]);
+  return Boolean(
+    wake &&
+      wake.wakeAttempted === true &&
+      wake.sub === userId &&
+      wake.sid === sessionId,
+  );
 }
 
 async function fetchBackendUsageCounts(

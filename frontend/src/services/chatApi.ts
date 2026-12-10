@@ -3,6 +3,27 @@ const API_BASE_URL = rawBaseUrl.endsWith("/") ? rawBaseUrl.slice(0, -1) : rawBas
 
 export type AccessTier = "standard" | "authorized";
 
+export type ServerHealthState =
+  | "checking"
+  | "online"
+  | "sleeping"
+  | "waking"
+  | "error";
+
+export interface ServerHealthResponse {
+  status: "online" | "sleeping" | "error";
+  wakeAttempted: boolean;
+  detail?: string;
+  checkedAt?: string;
+}
+
+export interface WakeServerResponse {
+  accepted: boolean;
+  status: "online" | "waking";
+  wakeAttempted: boolean;
+  provider?: string;
+}
+
 export interface AccessStatus {
   tier: AccessTier;
   isAuthorized: boolean;
@@ -237,6 +258,87 @@ export async function verifySecurityCode(
   }
 
   return body.accessStatus as AccessStatus;
+}
+
+export async function getServerHealth(
+  getToken: () => Promise<string | null>,
+  signal?: AbortSignal,
+): Promise<ServerHealthResponse> {
+  const token = await getToken();
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch("/api/server/health", {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+    throw new ChatApiError("Unable to reach server health check endpoint.");
+  }
+
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ChatApiError(
+      typeof body?.detail === "string"
+        ? body.detail
+        : `Health check failed (${response.status}).`,
+      response.status,
+      typeof body?.code === "string" ? body.code : undefined,
+    );
+  }
+
+  return body as ServerHealthResponse;
+}
+
+export async function wakeUpServer(
+  getToken: () => Promise<string | null>,
+): Promise<WakeServerResponse> {
+  const token = await getToken();
+  if (!token) {
+    throw new ChatApiError(
+      "Your session has expired. Please sign in again.",
+      401,
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch("/api/server/wake", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch {
+    throw new ChatApiError("Unable to send wake-up request.");
+  }
+
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ChatApiError(
+      typeof body?.detail === "string"
+        ? body.detail
+        : `Wake-up request failed (${response.status}).`,
+      response.status,
+      typeof body?.code === "string" ? body.code : undefined,
+    );
+  }
+
+  return body as WakeServerResponse;
 }
 
 export async function sendMessage(

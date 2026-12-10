@@ -14,6 +14,7 @@ import {
   FileText,
   X,
 } from "lucide-react";
+import type { ServerHealthState } from "../services/chatApi";
 
 interface ChatInputProps {
   onSend: (message: string) => void;
@@ -27,6 +28,8 @@ interface ChatInputProps {
   fileLimit?: number;
   isAuthorized?: boolean;
   onOpenAccessModal?: (reason: "manual" | "message_limit" | "file_limit") => void;
+  isServerUnavailable?: boolean;
+  serverHealth?: ServerHealthState;
 }
 
 const MAX_LENGTH = 10_000;
@@ -43,6 +46,8 @@ export default function ChatInput({
   fileLimit = 1,
   isAuthorized = false,
   onOpenAccessModal,
+  isServerUnavailable = false,
+  serverHealth = "online",
 }: ChatInputProps) {
   const [showAttachments, setShowAttachments] = useState(false);
   const [activeTab, setActiveTab] = useState<"url" | "document">("url");
@@ -86,7 +91,10 @@ export default function ChatInput({
   }, [showAttachments]);
 
   const canSend =
-    message.trim().length > 0 && !isLoading && !isMessageLimitReached;
+    message.trim().length > 0 &&
+    !isLoading &&
+    !isMessageLimitReached &&
+    !isServerUnavailable;
   const isPdfUploadLocked = !isAuthorized && isFileLimitReached;
 
   function resizeTextarea() {
@@ -108,7 +116,9 @@ export default function ChatInput({
 
     const trimmedMessage = message.trim();
 
-    if (!trimmedMessage || isLoading || isMessageLimitReached) return;
+    if (!trimmedMessage || isLoading || isMessageLimitReached || isServerUnavailable) {
+      return;
+    }
 
     onSend(trimmedMessage);
     setMessage("");
@@ -196,7 +206,7 @@ export default function ChatInput({
             : "Start a chat first to add sources"
         }
         onClick={() => setShowAttachments((value) => !value)}
-        disabled={!canAttachSources || isLoading}
+        disabled={!canAttachSources || isLoading || isServerUnavailable}
       >
         <PlusCircle size={20} />
       </button>
@@ -407,14 +417,20 @@ export default function ChatInput({
         ref={textareaRef}
         aria-label="Message your AI assistant"
         placeholder={
-          isMessageLimitReached
-            ? "Message limit reached — Unlock Full Access to continue"
-            : "Type '/' for commands"
+          isServerUnavailable
+            ? serverHealth === "waking"
+              ? "Server is starting up — please wait..."
+              : serverHealth === "checking"
+                ? "Checking server availability..."
+                : "Server unavailable — wake up server to chat"
+            : isMessageLimitReached
+              ? "Message limit reached — Unlock Full Access to continue"
+              : "Type '/' for commands"
         }
         value={message}
         onChange={(event) => handleChange(event.target.value)}
         onKeyDown={handleKeyDown}
-        disabled={isLoading || isMessageLimitReached}
+        disabled={isLoading || isMessageLimitReached || isServerUnavailable}
         maxLength={MAX_LENGTH}
         rows={1}
       />

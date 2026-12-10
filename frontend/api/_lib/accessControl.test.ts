@@ -3,6 +3,8 @@ import type { IncomingMessage } from "node:http";
 import {
   buildAuthorizedCookies,
   buildUsageCookie,
+  buildWakeCookie,
+  hasWakeAttemptInSession,
   readAuthCookieForUser,
   readUsageCookieForUser,
   verifySecurityCodeConstantTime,
@@ -46,6 +48,26 @@ describe("Serverless Access Control Helpers", () => {
           "user-abc",
         ),
       ).toEqual({ messagesUsed: 4, filesUploaded: 1 });
+
+      const wakeCookieHeader = buildWakeCookie(
+        mockReq,
+        "user-abc",
+        "sess-1",
+      ).split(";")[0];
+      expect(
+        hasWakeAttemptInSession(
+          { headers: { cookie: wakeCookieHeader } } as IncomingMessage,
+          "user-abc",
+          "sess-1",
+        ),
+      ).toBe(true);
+      expect(
+        hasWakeAttemptInSession(
+          { headers: { cookie: wakeCookieHeader } } as IncomingMessage,
+          "user-abc",
+          "sess-2",
+        ),
+      ).toBe(false);
     } finally {
       if (prevCode === undefined) {
         delete process.env.CHAT_SECURITY_CODE;

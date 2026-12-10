@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
   Bookmark,
   CheckCircle2,
   ChevronLeft,
   History,
   KeyRound,
+  LoaderCircle,
   Lock,
   Menu,
   Moon,
+  PhoneCall,
   Plus,
   Printer,
   Share2,
@@ -25,6 +28,7 @@ import {
   deleteConversation,
   getAccessStatus,
   getConversationMessages,
+  getServerHealth,
   listConversations,
   listConversationSources,
   processYouTubeSource,
@@ -32,13 +36,19 @@ import {
   sendMessage,
   uploadPdfSource,
   verifySecurityCode,
+  wakeUpServer,
   downloadFile,
 } from "./services/chatApi";
-import type { AccessStatus, ConversationSource } from "./services/chatApi";
+import type {
+  AccessStatus,
+  ConversationSource,
+  ServerHealthState,
+} from "./services/chatApi";
 
 import { useAuth, useUser, UserButton } from "@clerk/react";
 import AuthScreen from "./components/AuthScreen";
 import ChatSecurityCode, { type UnlockReason } from "./components/ChatSecurityCode";
+import ServerHealthMonitor from "./components/ServerHealthMonitor";
 import ProjectDesignPage from "./components/project-design/ProjectDesignPage";
 
 import ChatMessage from "./components/ChatMessage";
@@ -51,6 +61,12 @@ import type { Conversation } from "./types/conversation";
 import "./App.css";
 
 const REQUEST_TIMEOUT_MS = 60_000;
+const HEALTH_POLL_INTERVAL_MS = 20_000;
+const WAKE_POLL_TIMEOUT_MS = 180_000;
+
+function getWakeStorageKey(userId: string | null | undefined): string {
+  return `rag_server_wake_${userId || "anon"}`;
+}
 
 const DEFAULT_ACCESS_STATUS: AccessStatus = {
   tier: "standard",
@@ -109,6 +125,11 @@ export default function App() {
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [unlockReason, setUnlockReason] = useState<UnlockReason>("manual");
   const hasAutoPromptedLimitRef = useRef(false);
+  const [serverHealth, setServerHealth] = useState<ServerHealthState>("checking");
+  const [serverStatusDetail, setServerStatusDetail] = useState("");
+  const [wakeAttempted, setWakeAttempted] = useState(false);
+  const [isWakeSubmitting, setIsWakeSubmitting] = useState(false);
+  const wakeStartedAtRef = useRef<number | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? (window.matchMedia("(min-width: 768px)")?.matches ?? false)
@@ -331,6 +352,9 @@ export default function App() {
     );
 
     const history = updatedMessages.slice(0, messageIndex).slice(-20);
+    if (serverHealth !== "online") {
+      return;
+    }
     if (isMessageLimitReached) {
       openAccessModal("message_limit");
       return;
@@ -360,11 +384,149 @@ export default function App() {
     setIsAccessModalOpen(false);
     setUnlockReason("manual");
     hasAutoPromptedLimitRef.current = false;
+    setServerHealth("checking");
+    setServerStatusDetail("");
+    setWakeAttempted(false);
+    setIsWakeSubmitting(false);
+    wakeStartedAtRef.current = null;
     loadedMessagesRef.current.clear();
   }, [isLoaded, userId]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+
+    async function checkInitialHealth() {
+      let localWakeAt: number | null = null;
+      try {
+        const stored = sessionStorage.getItem(getWakeStorageKey(userId));
+        if (stored) {
+          const parsed = Number.parseInt(stored, 10);
+          if (Number.isFinite(parsed)) {
+            localWakeAt = parsed;
+          }
+        }
+      } catch {
+        // Ignore sessionStorage read errors.
+      }
+
+      try {
+        const result = await getServerHealth(getToken, controller.signal);
+        if (cancelled) return;
+
+        const attempted = Boolean(result.wakeAttempted) || localWakeAt !== null;
+        setWakeAttempted(attempted);
+
+        if (result.status === "online") {
+          setServerHealth("online");
+          setServerStatusDetail("");
+          wakeStartedAtRef.current = null;
+          return;
+        }
+
+        const withinWakeWindow =
+          attempted &&
+          localWakeAt !== null &&
+          Date.now() - localWakeAt < WAKE_POLL_TIMEOUT_MS;
+
+        if (withinWakeWindow) {
+          wakeStartedAtRef.current = localWakeAt;
+          setServerHealth("waking");
+          setServerStatusDetail(
+            "Server is starting up. Checking availability every 20 seconds...",
+          );
+        } else {
+          setServerHealth(result.status);
+          setServerStatusDetail(result.detail || "");
+        }
+        setIsConversationsLoaded(true);
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) return;
+
+        setWakeAttempted(localWakeAt !== null);
+        setServerHealth("error");
+        setServerStatusDetail(
+          err instanceof Error
+            ? err.message
+            : "Unable to check backend server status.",
+        );
+        setIsConversationsLoaded(true);
+      }
+    }
+
+    void checkInitialHealth();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isLoaded, isSignedIn, userId, getToken]);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn || serverHealth !== "waking") return;
+
+    let cancelled = false;
+
+    async function pollHealth() {
+      if (cancelled) return;
+
+      const startedAt = wakeStartedAtRef.current ?? Date.now();
+      if (Date.now() - startedAt >= WAKE_POLL_TIMEOUT_MS) {
+        setServerHealth("error");
+        setServerStatusDetail(
+          "Server wake-up timed out. Please try again later.",
+        );
+        return;
+      }
+
+      try {
+        const result = await getServerHealth(getToken);
+        if (cancelled) return;
+
+        if (result.wakeAttempted) {
+          setWakeAttempted(true);
+        }
+
+        if (result.status === "online") {
+          wakeStartedAtRef.current = null;
+          try {
+            sessionStorage.removeItem(getWakeStorageKey(userId));
+          } catch {
+            // Ignore sessionStorage errors.
+          }
+          setServerHealth("online");
+          setServerStatusDetail("");
+          showToast("Backend server is online!", "success");
+        } else if (Date.now() - startedAt >= WAKE_POLL_TIMEOUT_MS) {
+          setServerHealth("error");
+          setServerStatusDetail(
+            "Server wake-up timed out. Please try again later.",
+          );
+        }
+      } catch {
+        if (!cancelled && Date.now() - startedAt >= WAKE_POLL_TIMEOUT_MS) {
+          setServerHealth("error");
+          setServerStatusDetail(
+            "Server wake-up timed out. Please try again later.",
+          );
+        }
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void pollHealth();
+    }, HEALTH_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [isLoaded, isSignedIn, serverHealth, userId, getToken]);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn || serverHealth !== "online") return;
 
     let cancelled = false;
 
@@ -393,13 +555,17 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isLoaded, isSignedIn, userId, getToken]);
+  }, [isLoaded, isSignedIn, serverHealth, userId, getToken]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn) {
       setConversations([]);
       setActiveConversationId(null);
       setIsConversationsLoaded(false);
+      return;
+    }
+
+    if (serverHealth !== "online") {
       return;
     }
 
@@ -451,7 +617,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isLoaded, isSignedIn, userId, getToken]);
+  }, [isLoaded, isSignedIn, serverHealth, userId, getToken]);
 
   const activeConversation =
     conversations.find(
@@ -463,6 +629,7 @@ export default function App() {
     isLoading && loadingConversationId === activeConversationId;
 
   const isAuthorized = accessStatus.isAuthorized;
+  const isServerUnavailable = serverHealth !== "online";
   const isMessageLimitReached =
     !isAuthorized && accessStatus.messagesUsed >= accessStatus.messageLimit;
   const isFileLimitReached =
@@ -470,6 +637,59 @@ export default function App() {
   const remainingMessages = isAuthorized
     ? null
     : Math.max(0, accessStatus.messageLimit - accessStatus.messagesUsed);
+
+  async function handleWakeUpServer() {
+    if (wakeAttempted || isWakeSubmitting || serverHealth === "waking") {
+      return;
+    }
+
+    setIsWakeSubmitting(true);
+    setError("");
+
+    try {
+      const response = await wakeUpServer(getToken);
+      setWakeAttempted(true);
+
+      if (response.status === "online") {
+        wakeStartedAtRef.current = null;
+        setServerHealth("online");
+        setServerStatusDetail("");
+        showToast("Backend server is online!", "success");
+      } else {
+        const startedAt = Date.now();
+        wakeStartedAtRef.current = startedAt;
+        try {
+          sessionStorage.setItem(
+            getWakeStorageKey(userId),
+            String(startedAt),
+          );
+        } catch {
+          // Ignore sessionStorage errors.
+        }
+        setServerHealth("waking");
+        setServerStatusDetail(
+          "Server is starting up. Checking availability every 20 seconds...",
+        );
+        showToast("Wake-up request sent. Starting server...", "info");
+      }
+    } catch (err) {
+      if (err instanceof ChatApiError && err.code === "WAKE_LIMIT_REACHED") {
+        setWakeAttempted(true);
+        setServerStatusDetail(err.message);
+        showToast(err.message, "info");
+      } else {
+        setWakeAttempted(true);
+        setServerHealth("error");
+        setServerStatusDetail(
+          err instanceof Error
+            ? err.message
+            : "Failed to wake up the backend server.",
+        );
+      }
+    } finally {
+      setIsWakeSubmitting(false);
+    }
+  }
 
   function openAccessModal(reason: UnlockReason = "manual") {
     setUnlockReason(reason);
@@ -720,6 +940,10 @@ export default function App() {
   }
 
   async function handleSend(messageText: string) {
+    if (isServerUnavailable) {
+      return;
+    }
+
     if (isMessageLimitReached) {
       openAccessModal("message_limit");
       return;
@@ -922,7 +1146,7 @@ export default function App() {
   }
 
   async function retryLastMessage() {
-    if (!activeConversationId || isLoading) return;
+    if (!activeConversationId || isLoading || isServerUnavailable) return;
     if (isMessageLimitReached) {
       openAccessModal("message_limit");
       return;
@@ -1222,6 +1446,15 @@ export default function App() {
               <Share2 size={15} />
             </button>
 
+            {/* Server Health Status & One-Time Wake-Up Control */}
+            <ServerHealthMonitor
+              status={serverHealth}
+              wakeAttempted={wakeAttempted}
+              isWakeSubmitting={isWakeSubmitting}
+              statusDetail={serverStatusDetail}
+              onWakeUp={() => void handleWakeUpServer()}
+            />
+
             {/* Two-Tier Usage / Access Status Indicator */}
             <button
               type="button"
@@ -1324,7 +1557,7 @@ export default function App() {
                     key={suggestion}
                     className="welcome-card"
                     onClick={() => void handleSend(suggestion)}
-                    disabled={isLoading || isMessageLimitReached}
+                    disabled={isLoading || isMessageLimitReached || isServerUnavailable}
                   >
                     {suggestion}
                   </button>
@@ -1397,6 +1630,42 @@ export default function App() {
                 ))}
               </div>
             )}
+            {isServerUnavailable && (
+              <div className={`server-status-banner ${serverHealth}`} role="status">
+                <div className="usage-limit-banner-text">
+                  {serverHealth === "checking" || serverHealth === "waking" ? (
+                    <LoaderCircle size={15} className="spin" />
+                  ) : (
+                    <AlertCircle size={15} />
+                  )}
+                  <span>
+                    {serverHealth === "checking"
+                      ? "Checking backend server status... Chat will enable once connected."
+                      : serverHealth === "waking"
+                        ? "Backend server is starting up. Polling every 20s and chat will enable automatically."
+                        : serverHealth === "sleeping"
+                          ? "Backend server is currently sleeping or unavailable. Chat is paused until it comes online."
+                          : serverStatusDetail ||
+                            "Backend server could not be reached. Chat is paused while unavailable."}
+                  </span>
+                </div>
+                {(serverHealth === "sleeping" || serverHealth === "error") &&
+                  !wakeAttempted && (
+                    <button
+                      type="button"
+                      className="server-banner-wake-btn"
+                      onClick={() => void handleWakeUpServer()}
+                      disabled={isWakeSubmitting}
+                    >
+                      <PhoneCall size={13} />
+                      <span>
+                        {isWakeSubmitting ? "Waking..." : "Wake Up Server"}
+                      </span>
+                    </button>
+                  )}
+              </div>
+            )}
+
             {!isAuthorized &&
               remainingMessages !== null &&
               remainingMessages > 0 &&
@@ -1451,6 +1720,8 @@ export default function App() {
               fileLimit={accessStatus.fileLimit}
               isAuthorized={isAuthorized}
               onOpenAccessModal={openAccessModal}
+              isServerUnavailable={isServerUnavailable}
+              serverHealth={serverHealth}
             />
           </div>
         </footer>
